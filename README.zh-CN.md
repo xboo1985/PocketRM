@@ -6,7 +6,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **0.2.0（规划中，待构建与真机验证）** |
+| 版本 | **0.2.7（已在 RG DS Plus / BananaOS 0.8.1 实机验证）** |
 | 引擎 | 上游 [mkxp-z](https://github.com/mkxp-z/mkxp-z) 2.4.2（commit `a8f9d9ee`，OpenGL ES 后端） |
 | 内置运行时 | Ruby 3.1.3p185；OpenAL-soft、SDL2_sound、theoraplay 内置静态编译 |
 | 目标机型 | RG DS Plus，1024×768 双屏，仅 KMSDRM（无 X11/Wayland），ALSA 音频 |
@@ -35,33 +35,29 @@ v0.2 参考同作者 [easyrpg-banana](https://github.com/xboo1985/easyrpg-banana
 
 ## 二、功能现状
 
-### v0.2 已落地（打包层）
+### v0.2.7 已实机验证
 
 - 商店应用布局：`apps/pocketrm/` + `tiles/` 磁贴，解压到 `/data/store` 即可
 - 系统段注册：`[rpgss]` 段安全合并到 `systems.conf`，段外内容逐字节保留；卸载反向清理
 - 货架启动链路：`launch-game.sh %ROM%` 接收游戏路径，zip 解包到可写缓存，识别版本、生成 `mkxp.json`、落存档
-- 自动封面：后台为缺封面游戏从游戏包解出标题画面（`Graphics/Titles`，含加密档案内）缩放成 `media/box/<stem>.png`（无 pip 依赖）
+- 文件夹游戏：`auto-cover.py` 生成 `<名字>.rgssdir` 占位文件上货架；F + Start 强制退出（`gw-hotkeys`）
+- 按键对齐 EasyRPG：A 确定、B 取消/菜单、Y 冲刺（Shift）、X 附加键、L/R 翻页、十字键方向
+- 自动封面：后台为缺封面游戏从游戏包解出标题画面（`Graphics/Titles*`，散装文件或 `Game.rgss3a/.rgss2a/.rgssad` 加密档案内均可）缩放成 320×448，不再画文字占位卡
 - 主题图标映射、幂等安装/卸载、两卡 RTP 目录与说明
 - 辅助脚本：系统段合并、zip 嵌套解包、主题图标、标题画面封面生成（纯 Python + ctypes，无第三方依赖）
 
-### 待真机验证
+### 已知限制
 
-- 货架是否列出游戏文件夹；系统段图标/名称在当前主题下的显示
-- 选中货架条目后，引擎拿 DRM master 走到图形窗口（延续 v0.1.1 未完成的真机验收）
-- zip 解包缓存、存档落点、RTP 命中；自动封面兜底效果
-
-### 规划中（后续版本未实现）
-
-- 应用内双屏选择器（Python + ctypes SDL2 网格 UI）
-- 游戏内设置面板、中文语言选择、长按重启、7z/squashfs 归档支持
-- 金手指/调试面板、封面刮削、局域网直传、存档快照回滚
+- 应用内双屏选择器与设置界面尚未实现，游戏画面走上屏
+- 仅支持 `.zip` 打包，不支持 7z / squashfs
+- VX Ace 重型标题画面在 1 GB 内存下较紧张
 
 ## 三、运行环境与依赖
 
 | 侧 | 要求 |
 |---|---|
 | 设备 | Anbernic RG DS Plus（RGDS），aarch64，BananaOS 0.8.1，glibc ≥ 2.35 |
-| 系统库（由掌机提供，不打包） | SDL2 2.32（双屏补丁版）、SDL2_image 2.0.8、SDL2_ttf、glibc / libm / libgcc_s / libstdc++ / zlib / ALSA |
+| 系统库（由掌机提供，不打包） | SDL2 2.32（双屏补丁版）、SDL2_image 2.0.8、glibc / libm / libgcc_s / libstdc++ / zlib / ALSA |
 | 随包私有库（`runtime/lib/`） | physfs、ogg、vorbis、vorbisfile、freetype、pixman、uchardet、libffi、png16、brotlidec、brotlicommon |
 | 游戏数据 | 玩家自备 RGSS1 / RGSS2 / RGSS3 游戏文件夹；加密封包 `Game.rgssad/.rgss2a/.rgss3a` 由引擎直接读取；`.zip` 打包游戏可解包运行 |
 
