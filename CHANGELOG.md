@@ -2,6 +2,22 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.2] - 2026-12-25
+
+### 修复：真机从货架启动后 13 秒退出（引擎读不到配置）
+
+真机首次启动日志显示 `Could not read Game.ini` → `RGSS version 1 (RPG Maker XP)` → 立即 `Shutting down`。
+对照 mkxp-z 源码（`src/main.cpp`、`src/config.cpp`）：启动时先 `chdir(SDL_GetBasePath())`
+（即 `runtime/` 目录），再从当前目录读 `mkxp.json`，之后才 `chdir(gameFolder)` 读 `Game.ini`。
+`launch-game.sh` 把配置写在存档目录的 `run/mkxp.json`，引擎根本没看见，用的是默认值
+（`rgssVersion=0`、`gameFolder=""`）。
+
+- 启动前把 `$RUN/mkxp.json` 复制到 `$APP/runtime/mkxp.json`（引擎实际读取位置）。
+- 存档 / 数据 ID 改为取**压缩包名**（`Asanuma.zip` → `Asanuma`），不再用解包缓存目录的 md5 键
+  `97cdfbb86f64`；zip 游戏存档落回 `/run/sd2/roms/savestates/rpgss/Asanuma`。
+- `HOME` 固定到 `$SAVE/home`：`banana-ui` 传下来的 `HOME` 是 `/`，引擎缓存写 `//.cache` 报只读。
+- 桩运行时验证：配置落到 `runtime/mkxp.json`、`rgssVersion=3`、`dataPathApp=Asanuma`、`HOME` 在存档目录内。
+
 ## [0.2.1] - 2026-12-25
 
 ### 修复：`changed = auto-cover.py` 触发菜单无限重扫

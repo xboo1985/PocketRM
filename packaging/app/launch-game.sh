@@ -52,8 +52,13 @@ done
 [ "$MARK" = 1 ] || die "不是有效的 RGSS 游戏目录: $GAME_DIR"
 
 GAME_DIR=$(cd "$GAME_DIR" && pwd)
-# basename 带的换行要先剥掉，否则 tr -c 会把换行也替成下划线（存档目录名多一个 _）
-ID=$(basename "$GAME_DIR" | tr -d '\n' | tr -c 'A-Za-z0-9._-' '_')
+# 存档/数据 ID：普通文件夹游戏用目录名；zip 游戏必须用压缩包名（解包后的
+# GAME_DIR 是缓存键 md5，会得到 97cdfbb86f64 这种无意义目录）。剥掉换行再清洗。
+case "$ORIG_GAME" in
+    *.zip|*.ZIP) STEM=$(basename "$ORIG_GAME" | tr -d '\n'); STEM=${STEM%.*} ;;
+    *)           STEM=$(basename "$GAME_DIR" | tr -d '\n') ;;
+esac
+ID=$(printf '%s' "$STEM" | tr -c 'A-Za-z0-9._-' '_')
 [ -n "$ID" ] || ID=pocketrm-game
 
 # 存档根跟随游戏所在卡（zip 已解到 /data 缓存，但要按压缩包原本所在的卡放存档）
@@ -140,7 +145,10 @@ PY
 fi
 
 # ---- 运行环境 ----
-export HOME=${HOME:-/data/home}
+# HOME 固定到存档目录：banana-ui 传下来的 HOME 可能是 / 或未设，导致
+# mkxp 把缓存写到 //.cache（只读文件系统）并反复告警
+export HOME="$SAVE/home"
+mkdir -p "$HOME" 2>/dev/null
 export XDG_DATA_HOME="$SAVE/data"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run}
 export SDL_KMSDRM_FIRST=${SDL_KMSDRM_FIRST:-${BANANA_TOP:-DSI-2}}
@@ -154,6 +162,12 @@ export TERM=linux
 log "启动 RGSS$VER : $GAME_DIR"
 log "存档: $SAVE/data"
 cd "$RUN" || die "无法进入运行目录"
+
+# mkxp-z 启动时先 chdir 到可执行文件所在目录，再从那里读 mkxp.json
+# （main.cpp: setCurrentDirectory(SDL_GetBasePath())）。所以配置必须放到
+# runtime/ 下，$RUN/mkxp.json 只是暂存/留档；不这样做游戏会读到默认值：
+# rgssVersion=0、gameFolder=""，找不到 Game.ini 后退成 RGSS1 立即退出。
+cp -f "$RUN/mkxp.json" "$APP/runtime/mkxp.json" || die "无法写入运行配置 $APP/runtime/mkxp.json"
 
 "$BIN" 2>&1 | tee "$SAVE/logs/session.log"
 RC=${PIPESTATUS[0]}
