@@ -1,226 +1,130 @@
-# PocketRM
+<p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-**RPG Maker XP / VX / VX Ace 运行时，面向 Anbernic RG DS Plus（RGDS，aarch64 / BananaOS 0.8.1）。**
+<h1 align="center">PocketRM</h1>
 
-![PocketRM](porting/images/PocketRM.png)
+<p align="center">
+  <a href="assets/logo.png"><img src="assets/logo.png" width="240" alt="PocketRM 图标"></a>
+</p>
 
-| 项 | 内容 |
+<p align="center">
+  <a href="https://github.com/xboo1985/PocketRM/releases"><img src="assets/current-release.svg" alt="当前版本"></a>
+  <a href="https://github.com/xboo1985/PocketRM/releases"><img src="assets/github-downloads.svg" alt="GitHub 发布包下载总量"></a>
+</p>
+
+<p align="center">面向 Anbernic RG DS / RG DS Plus + BananaOS 的 RPG Maker XP / VX / VX Ace 运行时——把游戏放进 <code>roms/rpgss/</code>，主菜单原生货架直接列出、选中即玩，按键对齐 EasyRPG。</p>
+
+> **非官方声明。** PocketRM 是一款面向 BananaOS 的非官方应用，并非由 BananaOS 开发者制作、认可或支持，也不与其存在任何关联。支持与问题反馈请提交到本项目自己的 [issue 追踪器](https://github.com/xboo1985/PocketRM/issues)，而非 BananaOS 项目。
+
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.8"><strong>v0.2.8 · 正式版</strong></a> · BananaOS 0.8.1</p>
+
+<p align="center">
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.8/PocketRM-v0.2.8-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
+</p>
+
+## 这是什么
+
+PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 BananaOS 原生货架直接列出、选中即运行。引擎基于 [mkxp-z](https://github.com/mkxp-z/mkxp-z) 2.4.2（C++ / MRI Ruby 3.1.3，OpenGL ES 渲染，ALSA 音频），围绕这台仅 KMSDRM 的掌机做了裁剪适配。应用采用与同作者项目 [easyrpg-banana](https://github.com/xboo1985/easyrpg-banana) 相同的商店应用形态：装在 `/data/store/apps/pocketrm/`，通过 `systems.conf` 的 `[rpgss]` 段注册成原生系统，不走 Ports 菜单。
+
+- **原生系统货架** —— `roms/rpgss/` 下的每个游戏文件夹或 `.zip` 都会出现在主菜单「RPG Maker」行，选中即直接启动。文件夹游戏不用改名、不用压缩：`auto-cover.py` 会自动生成 `<名字>.rgssdir` 占位文件，让货架把文件夹列出来。
+- **标题画面自动封面（v0.2.7）** —— 缺封面的游戏从自己的标题画面提取：`auto-cover.py` 读取 `Data/System.rvdata2`（XP 为 `System.rxdata` / `System.rvdata`）里的 `@title1_name` / `@title_name`，在散装文件或 `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad` 加密档案里定位 `Graphics/Titles1`（VX / VX Ace）或 `Graphics/Titles`（XP）的标题图，等比缩放成货架要求的 320×448 `media/box/<stem>.png`。有 `Titles2` 前景图时按同一比例叠在中央；XP 自定义标题画面（`Graphics/Pictures/Title-BG*.png`）作为兜底。不再生成文字占位卡，找不到标题图的游戏就不生成封面。
+- **按键对齐 EasyRPG 与强制退出（v0.2.4 / v0.2.5）** —— `launch-game.sh` 导出 `SDL_GAMECONTROLLERCONFIG`，键帽与同机 EasyRPG 一致：**A** 确定、**B** 取消/菜单、**Y** 冲刺（Shift）、**X** 附加键、**L/R** 翻页、十字键方向。游戏运行中按 **F + Start**，经系统 `/usr/libexec/banana/gw-hotkeys` 发送 SIGTERM 强制退出并回到货架。
+- **zip 缓存与存档落点** —— `.zip` 游戏解包到可写缓存（`roms/rpgss/.pocketrm-cache/<md5>/`），不写入游戏原目录。存档落在游戏所在卡的 `roms/savestates/rpgss/<游戏ID>/data/`；运行日志在 `savestates/rpgss/<游戏ID>/logs/session.log`。
+- **脚本兼容修复（v0.2.6）** —— 游戏同时带 `Game.rgss3a` 和散装 `Data/Scripts.rvdata2` 时，把游戏目录放到 `mkxp.json` 的 `patches` 最前面，让散装兼容脚本覆盖档案里的旧副本；游戏自带 `mkxp.json` 作为基底合并。
+- **内置运行时** —— 静态编译 Ruby 3.1.3p185、OpenAL-soft、SDL2_sound、theoraplay，加 `runtime/lib/` 里 11 个私有 SONAME 库；图形复用掌机系统 SDL2（双屏补丁版）与 SDL2_image，音频走 ALSA。
+- **系统货架图标 + 幂等安装/卸载** —— `install.sh` 逐字节保留地把 `[rpgss]` 合并进 `systems.conf`，用 `shelf-icon.py` 把 `icons.rpgss` 写入当前主题 json，并在两卡创建 RTP 目录。`uninstall.sh` 反向还原注册并移除应用，游戏、存档与封面全部保留。
+- **安装无需编译器** —— 辅助脚本全部是纯 Python 3 + ctypes，无 pip 依赖。
+
+### 设备支持
+
+- **Anbernic RG DS Plus** —— 在 BananaOS 0.8.1 上完成真机验证（货架启动、zip 版 VX Ace 游戏、文件夹版 XP 游戏、封面、F + Start 强制退出）。
+- **Anbernic RG DS** —— 同一份 aarch64 商店包与相同安装流程；未在真机单独验证，欢迎有设备的用户反馈。
+
+## 在 BananaOS 上安装
+
+在 **RG DS / RG DS Plus**（BananaOS 0.8.1）上：
+
+1. 下载 [v0.2.8 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.8/PocketRM-v0.2.8-BananaOS-aarch64.zip)；
+2. 解压到第一张卡的 **`/data/store` 目录**。ZIP 顶层直接是 `apps/` 和 `tiles/`，没有 `store/` 外层，也没有 `roms/ports/`；
+3. 打开 **PocketRM** 磁贴一次，`launch.sh` 会自动完成注册；也可手动运行 `sh /data/store/apps/pocketrm/install.sh`；
+4. 把你自己的 RPG Maker XP / VX / VX Ace 游戏**文件夹**（含 `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`）或 `.zip` 包放到任意一张卡的 `roms/rpgss/`。ZIP 不含任何商业游戏。
+
+游戏版本按 `Game.ini` 的 `Library=` 识别（`RGSS1xx` → XP，`RGSS2xx` → VX，`RGSS3xx` → VX Ace）；没有 `Game.ini` 时按 `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad` 判断。可选 RTP 放到 `roms/rpgss/_rtp/{XP,VX,VXAce}/`。
+
+## 按键说明
+
+| 按键 | 游戏内功能 |
 |---|---|
-| 版本 | **0.2.7（已在 RG DS Plus / BananaOS 0.8.1 实机验证）** |
-| 引擎 | 上游 [mkxp-z](https://github.com/mkxp-z/mkxp-z) 2.4.2（commit `a8f9d9ee`，OpenGL ES 后端） |
-| 内置运行时 | Ruby 3.1.3p185；OpenAL-soft、SDL2_sound、theoraplay 内置静态编译 |
-| 目标机型 | RG DS Plus，1024×768 双屏，仅 KMSDRM（无 X11/Wayland），ALSA 音频 |
-| 形态 | BananaOS 原生系统货架：游戏放进 `roms/rpgss/`，出现在主菜单「RPG Maker」行，选中即运行 |
+| A | 确定 |
+| B | 取消 / 打开菜单 |
+| Y | 冲刺（Shift） |
+| X | 附加键（X 键） |
+| L / R | 上一页 / 下一页 |
+| 十字键 | 方向 |
+| **F + Start** | 强制退出并回到货架 |
 
-> 本仓库只包含运行时、适配脚本与构建配置，**不含任何游戏本体、存档或日志**。请自备正版游戏。
+## 说明
 
-英文说明见 [README.md](README.md) · 版本记录见 [CHANGELOG.md](CHANGELOG.md) · 构建记录见 [BUILD.md](BUILD.md) · v0.2 设计方案见 [docs/DESIGN-v0.2-shelf.md](docs/DESIGN-v0.2-shelf.md)
+- **封面** —— 后台扫描不会覆盖已有的 `media/box/<stem>.png`。想用当前的标题画面提取逻辑重新生成，执行 `python3 /data/store/apps/pocketrm/bin/auto-cover.py --force`（加 `--dry-run` 只列出待处理的游戏）。游戏需要可读的 `System` 数据文件和 `Graphics/Titles*` 下的标题图，否则不生成封面。
+- **卸载** —— `sh /data/store/apps/pocketrm/uninstall.sh` 会还原 `systems.conf`、`settings.conf` 与主题图标映射，再删除磁贴与应用文件；`roms/rpgss/` 里的游戏、存档、缓存与封面保留。日志在 `/data/roms/rpgss/.pocketrm-cache/`。
+- **性能** —— `[rpgss]` 系统段使用 `perf = balanced`。VX Ace 重型标题画面在 1 GB 内存下较紧张。
+- **v0.2 暂不含** 应用内双屏选择器、设置面板与 7z/squashfs 支持；游戏画面走上屏，压缩包只支持 `.zip`。
+- **构建记录** —— 工具链、meson 选项、本地补丁与运行时 DT_NEEDED 清单见 [BUILD.md](BUILD.md)；引擎版本与运行时哈希见 Release 说明和下表。
 
----
+### 固定运行时
 
-## 一、简介
-
-PocketRM 把 RPG Maker **XP / VX / VX Ace** 的游戏放到掌机卡里，由 BananaOS 原生货架直接列出、
-选中即运行。引擎基于 mkxp-z（C++ / MRI Ruby，GLES 渲染），本仓库围绕这台无 X11/Wayland 的
-KMSDRM 掌机做了裁剪适配：
-
-- 图形：OpenGL ES（`SDL_OPENGL_ES_DRIVER=1`，Panfrost GLES）
-- 音频：ALSA；禁用 PulseAudio / PipeWire / JACK / OSS
-- 依赖：OpenAL、theoraplay 改为内置静态，避免拉入 `libsndio` / `libcairo` 等掌机上缺失的传递依赖
-- 运行时复用掌机系统 SDL2（双屏补丁版）与 SDL2_image，不随包打包
-
-v0.2 参考同作者 [easyrpg-banana](https://github.com/xboo1985/easyrpg-banana) 的商店应用形态：
-应用装在 `/data/store/apps/pocketrm/`，通过 `systems.conf` 的 `[rpgss]` 段注册成一个原生系统，
-不再走 Ports 菜单。
-
-## 二、功能现状
-
-### v0.2.7 已实机验证
-
-- 商店应用布局：`apps/pocketrm/` + `tiles/` 磁贴，解压到 `/data/store` 即可
-- 系统段注册：`[rpgss]` 段安全合并到 `systems.conf`，段外内容逐字节保留；卸载反向清理
-- 货架启动链路：`launch-game.sh %ROM%` 接收游戏路径，zip 解包到可写缓存，识别版本、生成 `mkxp.json`、落存档
-- 文件夹游戏：`auto-cover.py` 生成 `<名字>.rgssdir` 占位文件上货架；F + Start 强制退出（`gw-hotkeys`）
-- 按键对齐 EasyRPG：A 确定、B 取消/菜单、Y 冲刺（Shift）、X 附加键、L/R 翻页、十字键方向
-- 自动封面：后台为缺封面游戏从游戏包解出标题画面（`Graphics/Titles*`，散装文件或 `Game.rgss3a/.rgss2a/.rgssad` 加密档案内均可）缩放成 320×448，不再画文字占位卡
-- 主题图标映射、幂等安装/卸载、两卡 RTP 目录与说明
-- 辅助脚本：系统段合并、zip 嵌套解包、主题图标、标题画面封面生成（纯 Python + ctypes，无第三方依赖）
-
-### 已知限制
-
-- 应用内双屏选择器与设置界面尚未实现，游戏画面走上屏
-- 仅支持 `.zip` 打包，不支持 7z / squashfs
-- VX Ace 重型标题画面在 1 GB 内存下较紧张
-
-## 三、运行环境与依赖
-
-| 侧 | 要求 |
+| 项目 | 值 |
 |---|---|
-| 设备 | Anbernic RG DS Plus（RGDS），aarch64，BananaOS 0.8.1，glibc ≥ 2.35 |
-| 系统库（由掌机提供，不打包） | SDL2 2.32（双屏补丁版）、SDL2_image 2.0.8、glibc / libm / libgcc_s / libstdc++ / zlib / ALSA |
-| 随包私有库（`runtime/lib/`） | physfs、ogg、vorbis、vorbisfile、freetype、pixman、uchardet、libffi、png16、brotlidec、brotlicommon |
-| 游戏数据 | 玩家自备 RGSS1 / RGSS2 / RGSS3 游戏文件夹；加密封包 `Game.rgssad/.rgss2a/.rgss3a` 由引擎直接读取；`.zip` 打包游戏可解包运行 |
+| 引擎 | mkxp-z 2.4.2（提交 `a8f9d9ee`，GLES 后端） |
+| 内置 Ruby | 3.1.3p185 |
+| 运行时主程序 | `runtime/mkxp-z`，19,411,640 字节 |
+| 运行时 SHA256 | `7ac59ff38778d3da3fcd01a2c6703c438dbb700f06b7dee39dbe4f43f5ae964c` |
+| 私有库 | `runtime/lib/` 下 11 个 SONAME `.so`（physfs、ogg、vorbis、vorbisfile、freetype、pixman、uchardet、libffi、png16、brotlidec、brotlicommon） |
+| 系统库（由掌机提供） | SDL2 2.32（双屏补丁版）、SDL2_image 2.0.8、glibc / libm / libgcc_s / libstdc++ / zlib / ALSA |
 
-## 四、快速开始
-
-### 1. 安装
-
-把 v0.2 商店包解压到 `/data/store`（包根直接是 `apps/` 与 `tiles/`，无 `store/` 外层）：
-
-```
-/data/store/
-├── apps/pocketrm/
-│   ├── launch.sh            商店磁贴入口（补注册、补封面）
-│   ├── launch-game.sh       货架入口：接收 %ROM%，解包缓存、识别版本、启动引擎
-│   ├── install.sh           幂等注册系统段与主题图标
-│   ├── uninstall.sh         完整卸载（保留游戏/存档）
-│   ├── bin/                 系统段合并、自动封面、主题图标、zip 解包
-│   ├── runtime/mkxp-z       运行时主程序 + lib/ 私有库
-│   ├── patches/             全局 Ruby 补丁（可选）
-│   └── assets/icon.png
-└── tiles/PocketRM.sh        商店磁贴包装脚本 + media/box|label 封面
-```
-
-手工安装：`sh /data/store/install.sh`（商店按 catalog 契约安装时不用它）。
-首次进入后 `install.sh` 会在 `systems.conf` 注册 `[rpgss]` 系统。
-
-### 2. 放置游戏
-
-游戏放到以下目录（卡2 优先，缺失时回退内置存储）：
-
-```
-/run/sd2/roms/rpgss/<游戏名>/
-/data/roms/rpgss/<游戏名>/
-```
-
-也支持 `.zip` 打包游戏（放到同一目录即可）。识别规则：
-
-1. 读 `Game.ini` 的 `Library=`：`RGSS1xx` → XP，`RGSS2xx` → VX，`RGSS3xx` → VXAce
-2. 无 `Game.ini` 时，存在 `Game.rgss3a` 判为 VXAce；`Game.rgss2a` → VX；`Game.rgssad` → XP
-
-可选 RTP（运行时包）放到：
-
-```
-roms/rpgss/_rtp/XP/
-roms/rpgss/_rtp/VX/
-roms/rpgss/_rtp/VXAce/
-```
-
-### 3. 启动与存档
-
-- 主菜单「RPG Maker」货架里选中游戏即运行；商店磁贴 PocketRM 用于补注册与补封面
-- 每个游戏的存档落在跟随游戏所在卡的 `roms/savestates/rpgss/<游戏ID>/data/`，不写入游戏目录
-- 单游戏运行日志：`roms/savestates/rpgss/<游戏ID>/logs/session.log`
-- 崩溃状态提示：`/data/roms/rpgss/.pocketrm-exit.status`
-
-## 五、仓库目录结构
+## 仓库目录结构
 
 ```
 PocketRM/
 ├── README.md / README.zh-CN.md   # 本说明（英 / 中）
 ├── CHANGELOG.md                  # 版本记录
-├── BUILD.md                      # 交叉构建记录（工具链、选项、本地改动、产物清单）
+├── BUILD.md                      # 交叉构建记录
 ├── THIRD_PARTY_NOTICES.md        # 第三方组件与许可清单
-├── LICENSE-PocketRM.md            # 适配层 MIT 许可
-│
-├── engine/                       # mkxp-z 上游源码快照（git archive 导出）
-│
-├── packaging/                    # v0.2 商店应用打包层（本项目原创脚本与配置）
-│   ├── build-package.sh          # 组装 apps/ + tiles/ 并打 ZIP、生成 SHA256SUMS
-│   ├── install-package.sh        # 包根手动安装便利脚本
+├── LICENSE-PocketRM.md           # 适配层 MIT 许可
+├── assets/                       # 图标与 README 徽章
+├── packaging/                    # v0.2 商店应用打包层
+│   ├── build-package.sh          # 组装 apps/ + tiles/、zip、生成 SHA256SUMS
+│   ├── install-package.sh        # ZIP 根目录的手动安装脚本
 │   ├── app/
 │   │   ├── launch.sh / launch-game.sh / install.sh / uninstall.sh
 │   │   ├── bin/merge-systems.py  # [rpgss] 段安全合并 / 移除
-│   │   ├── bin/auto-cover.py     # 缺封面游戏从包内标题画面生成货架封面
+│   │   ├── bin/auto-cover.py     # 缺封面游戏从包内标题画面生成封面
 │   │   ├── bin/shelf-icon.py     # 主题图标映射安装 / 还原
 │   │   ├── bin/unpack-game.py    # zip 嵌套目录定位与平铺解包
 │   │   └── patches/              # 全局 Ruby 补丁
 │   └── tiles/PocketRM.sh         # 商店磁贴包装脚本
-│
-├── porting/                      # v0.1.1 Ports 形态（历史参考，v0.2 不再随包发布）
+├── engine/                       # mkxp-z 上游源码快照（git archive）
+├── porting/                      # v0.1.1 Ports 形态（历史参考）
 ├── build/                        # 交叉构建配置
 └── patches/                      # 上游源码补丁
 ```
 
-## 六、从源码构建
+## 构建 / 打包
 
-主机要求：x86_64 Linux（Ubuntu 22.04）交叉编译到 aarch64。完整工具链、sysroot 清单与本地改动见 [BUILD.md](BUILD.md)。
-
-```bash
-# 1. 工具链
-sudo apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-                 qemu-aarch64-static meson ninja-build pkg-config cmake ruby
-
-# 2. 准备 aarch64 sysroot（/opt/sysroot-arm64，清单见 BUILD.md）
-
-# 3. 编译
-cd build
-bash reproduce.sh
-# 产物：build-arm64/mkxp-z.aarch64
-```
-
-打包（把编译出的运行时交给 build 脚本）：
+主机：x86_64 Linux 交叉编译到 aarch64；完整工具链与本地改动见 [BUILD.md](BUILD.md)。
 
 ```bash
-# 方式一：指定含 mkxp-z 与 lib/ 的运行时目录
+# 1. 工具链与 sysroot 见 BUILD.md
+cd build && bash reproduce.sh          # 产物：build-arm64/mkxp-z.aarch64
+
+# 2. 用编译好的运行时打包
 POCKETRM_RUNTIME_DIR=/path/to/runtime sh packaging/build-package.sh
-# 方式二：从 v0.1.1 风格端口包 ZIP 抽取 runtime/
+# 或复用 v0.1.1 风格 port ZIP 里的 runtime/：
 POCKETRM_RUNTIME_ZIP=/path/to/PocketRM-aarch64-port.zip sh packaging/build-package.sh
 # 产物：dist/PocketRM-v<VER>-BananaOS-aarch64.zip
 ```
 
-脚本统一 **LF 行尾**（仓库 `.gitattributes` 强制）。
+脚本统一使用 **LF 行尾**（由 `.gitattributes` 约束）。
 
-## 七、运行时行为
+## 来源与致谢
 
-### RGSS 版本识别
-
-优先 `Game.ini` 的 `Library=`（RGSS1xx/2xx/3xx）；其次 `Game.rgss3a` → VXAce、`Game.rgss2a` → VX、`Game.rgssad` → XP。
-
-### 配置生成
-
-启动脚本在运行目录生成 `mkxp.json`（不改动游戏目录）：
-
-- 存档路径经 `XDG_DATA_HOME` + `dataPathOrg/dataPathApp` 进入 `SDL_GetPrefPath`
-- 补丁层目录以 PhysFS 附加路径注入；游戏自带的 `mkxp.json` 作为基底合并，保留其手感设置
-- 字体回退：`wqy-microhei` / `wenquanyi micro hei` / `noto sans cjk sc`；`simhei / simsun / ms gothic` 映射到文泉驿
-
-### 运行环境变量
-
-| 变量 | 取值 | 作用 |
-|---|---|---|
-| `SDL_AUDIODRIVER` | `alsa` | 音频后端 |
-| `SDL_OPENGL_ES_DRIVER` | `1` | 强制 GLES 路径 |
-| `SDL_KMSDRM_FIRST` | `DSI-2`（可用 `BANANA_TOP` 覆盖） | 选择上屏 CRTC（BananaOS SDL 补丁） |
-| `SDL_TOUCH_MOUSE_EVENTS` | `0` | 屏蔽触屏转鼠标事件 |
-| `XDG_RUNTIME_DIR` | `/run` | 运行时目录 |
-| `LD_LIBRARY_PATH` | `runtime/lib` | 随包私有库搜索路径 |
-
-## 八、排障
-
-| 现象 | 先看什么 |
-|---|---|
-| 点游戏闪退 | `<游戏ID>/logs/session.log`；脚本权限与 LF 行尾；`runtime/mkxp-z` 与 `runtime/lib/` 是否齐全 |
-| 货架里看不到游戏 | 游戏是否在 `roms/rpgss/` 下；`systems.conf` 是否有 `[rpgss]` 段；`/run/banana/systems.conf` 合并结果 |
-| 黑屏 / `EGL_BAD_*` | `SDL_OPENGL_ES_DRIVER=1` 是否生效；确认真机拿到 Panfrost GLES 上下文；`eglinfo` 查看 EGL 环境 |
-| 无声 | `SDL_AUDIODRIVER=alsa`；`/proc/asound/cards`；确认 PulseAudio/PipeWire 未抢占 |
-| 启动报缺库 | 对照 `BUILD.md` 的 DT_NEEDED 清单；确认私有库都在 `runtime/lib/`，且未混用掌机同名库 |
-| 脚本报错 / 白字 / 卡死 | `<游戏ID>/logs/session.log`；排查缺 RTP、缺字体、调用了 Windows 专属 API（Win32API、字体安装器） |
-| 切图被杀 | 1 GB 内存机器上 VXA 大作吃紧；下调引擎图像缓存、开启 zram（后续优化项） |
-
-## 九、路线图
-
-| 阶段 | 交付 | 验收 |
-|---|---|---|
-| P0 地基 | 交叉编译 mkxp-z aarch64/GLES 二进制；命令行跑通一个 XP 小游戏 | 上屏出标题、能走地图、有声音、A/B 确认取消有效 |
-| P1 货架 MVP | 商店应用 + 系统段注册 + 货架直出链路 + 存档路径 + 退出清理 | 多个游戏在货架列出、可启动/退出、存档落盘、原目录不被改写 |
-| P2 双屏 | 下屏触控板 + 快捷栏 + 息屏；应用内选择器 | 两进程分别持有不同 CRTC；触控板移光标准确；组合键可停游戏 |
-| P3 工具链 | 转换器、封面刮削、局域网直传、升级包 | 单文件封包可转换后直接运行；覆盖升级不丢 data/ |
-| P4 增强 | 金手指/调试面板、倍速、快照回滚 | 双屏同显面板；快照可回滚并校验哈希 |
-
-## 十、许可与第三方
-
-- 引擎 mkxp-z：**GPLv2+**（见 `engine/COPYING`）；本仓库未启用 openssl 选项
-- 适配层脚本与配置（`packaging/`、`build/`、`patches/`）：**MIT**（见 `LICENSE-PocketRM.md`）
-- 各静态/动态链接组件的许可与上游地址见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-- 本发布不分发游戏本体、存档与日志；玩家自备正版游戏
+PocketRM 适配层（`packaging/`、`build/`、`patches/`）采用 **MIT** 许可（见 [LICENSE-PocketRM.md](LICENSE-PocketRM.md)）。引擎为 [mkxp-z](https://github.com/mkxp-z/mkxp-z)，**GPLv2+**（`engine/COPYING`）；随包组件及上游地址见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。本仓库只包含运行时、脚本与构建配置，不含任何游戏本体、存档或日志。

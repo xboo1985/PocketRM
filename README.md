@@ -1,264 +1,130 @@
-# PocketRM
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-**RPG Maker XP / VX / VX Ace runtime for the Anbernic RG DS Plus (RGDS, aarch64 / BananaOS 0.8.1).**
+<h1 align="center">PocketRM</h1>
 
-![PocketRM](porting/images/PocketRM.png)
+<p align="center">
+  <a href="assets/logo.png"><img src="assets/logo.png" width="240" alt="PocketRM icon"></a>
+</p>
 
-| Item | Detail |
+<p align="center">
+  <a href="https://github.com/xboo1985/PocketRM/releases"><img src="assets/current-release.svg" alt="Current release"></a>
+  <a href="https://github.com/xboo1985/PocketRM/releases"><img src="assets/github-downloads.svg" alt="Total GitHub release asset downloads"></a>
+</p>
+
+<p align="center">An RPG Maker XP / VX / VX Ace runtime for the Anbernic RG DS / RG DS Plus on BananaOS — drop games into <code>roms/rpgss/</code>, pick them straight from the native system shelf and play with EasyRPG-aligned controls.</p>
+
+> **Unofficial.** PocketRM is an unofficial app for BananaOS. It is not made, endorsed or supported by the BananaOS developers, and is not affiliated with them. Support and bug reports go to this project's own [issue tracker](https://github.com/xboo1985/PocketRM/issues), not to the BananaOS project.
+
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.8"><strong>v0.2.8 · Stable</strong></a> · BananaOS 0.8.1</p>
+
+<p align="center">
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.8/PocketRM-v0.2.8-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
+</p>
+
+## What this is
+
+PocketRM runs **RPG Maker XP / VX / VX Ace** games on the Anbernic RG DS Plus. The engine is [mkxp-z](https://github.com/mkxp-z/mkxp-z) 2.4.2 (C++ / MRI Ruby 3.1.3, OpenGL ES rendering, ALSA audio), adapted for this KMSDRM-only handheld. The app follows the BananaOS store-app layout of its sibling project [easyrpg-banana](https://github.com/xboo1985/easyrpg-banana): it lives at `/data/store/apps/pocketrm/` and registers as a native system through the `[rpgss]` section of `systems.conf` — there is no Ports menu entry.
+
+- **Native system shelf** — every game folder or `.zip` under `roms/rpgss/` is listed in the main-menu **RPG Maker** row; selecting one launches it directly. Folder games need no renaming or compression: `auto-cover.py` creates a `<name>.rgssdir` pointer file so the shelf can list the folder.
+- **Title-screen auto covers (v0.2.7)** — games without a cover get one extracted from their own title screen: `auto-cover.py` reads `@title1_name` / `@title_name` from `Data/System.rvdata2` (XP: `System.rxdata` / `System.rvdata`), locates the image under `Graphics/Titles1` (VX / VX Ace) or `Graphics/Titles` (XP) in loose files or inside `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad` archives, and scales it to the 320×448 `media/box/<stem>.png` shelf box. `Titles2` foreground art is overlaid at the same scale; custom XP title art (`Graphics/Pictures/Title-BG*.png`) is the fallback. No text placeholder cards are generated; games without a title image simply stay without a cover.
+- **EasyRPG-aligned controls and force-quit (v0.2.4 / v0.2.5)** — `launch-game.sh` exports `SDL_GAMECONTROLLERCONFIG` so the labels match EasyRPG on the same device: **A** confirm, **B** cancel/menu, **Y** dash (Shift), **X** extra key, **L/R** page, D-pad directions. While a game runs, **F + Start** sends SIGTERM through the system `/usr/libexec/banana/gw-hotkeys` and returns to the shelf.
+- **Zip cache and save placement** — `.zip` games are unpacked to a writable cache (`roms/rpgss/.pocketrm-cache/<md5>/`); the game folder itself is never written to. Saves go to `roms/savestates/rpgss/<gameID>/data/` on the same card as the game; the runtime log is `savestates/rpgss/<gameID>/logs/session.log`.
+- **Script compatibility fixes (v0.2.6)** — when a game ships both `Game.rgss3a` and a loose `Data/Scripts.rvdata2`, the game directory is put first in `mkxp.json` `patches` so loose compatibility scripts override the stale copy inside the archive; the game's own `mkxp.json` is merged as a base.
+- **Bundled runtime** — a statically linked Ruby 3.1.3p185, OpenAL-soft, SDL2_sound and theoraplay plus 11 private SONAME libraries in `runtime/lib/`; graphics use the handheld's system SDL2 (dual-screen patched) and SDL2_image, audio uses ALSA.
+- **Native shelf icon + idempotent install/uninstall** — `install.sh` merges `[rpgss]` into `systems.conf` byte-preservingly, maps `icons.rpgss` in the active theme json (`shelf-icon.py`) and creates RTP folders on both cards. `uninstall.sh` reverses the registration and removes the app while keeping games, saves and covers.
+- **No compiler needed at install time** — helpers are pure Python 3 + ctypes (no pip packages).
+
+### Supported devices
+
+- **Anbernic RG DS Plus** — verified on real hardware with BananaOS 0.8.1 (shelf launch, zipped VX Ace game, folder XP game, covers, F + Start force-quit).
+- **Anbernic RG DS** — same aarch64 store package and install flow; not individually verified on real hardware, reports are welcome.
+
+## Install on BananaOS
+
+On **RG DS / RG DS Plus** (BananaOS 0.8.1):
+
+1. Download the [v0.2.8 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.8/PocketRM-v0.2.8-BananaOS-aarch64.zip).
+2. Extract it into the **`/data/store` folder** of the first card. The ZIP root holds `apps/` and `tiles/` directly — no `store/` wrapper and no `roms/ports/` entries.
+3. Open the **PocketRM** tile once — `launch.sh` registers the app on first start. You can also run `sh /data/store/apps/pocketrm/install.sh` manually.
+4. Put your own RPG Maker XP / VX / VX Ace game **folders** (with `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`) or `.zip` packs into `roms/rpgss/` on either card. The ZIP contains no commercial games.
+
+Games are detected from `Library=` in `Game.ini` (`RGSS1xx` → XP, `RGSS2xx` → VX, `RGSS3xx` → VX Ace) or, without `Game.ini`, from `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`. Optional RTP packs go in `roms/rpgss/_rtp/{XP,VX,VXAce}/`.
+
+## Controls
+
+| Button | In game |
 |---|---|
-| Version | **0.2.7** (verified on RG DS Plus, BananaOS 0.8.1) |
-| Engine | Upstream [mkxp-z](https://github.com/mkxp-z/mkxp-z) 2.4.2 (commit `a8f9d9ee`, OpenGL ES backend) |
-| Built-in runtime | Ruby 3.1.3p185; OpenAL-soft, SDL2_sound, theoraplay built-in statically |
-| Target | RG DS Plus, 1024×768 dual-screen, KMSDRM only (no X11/Wayland), ALSA audio |
-| Form | Native BananaOS system shelf: drop games into `roms/rpgss/`, they appear in the main-menu RPG Maker row and launch directly |
+| A | Confirm |
+| B | Cancel / open menu |
+| Y | Dash (Shift) |
+| X | Extra key (X key) |
+| L / R | Page up / down |
+| D-pad | Directions |
+| **F + Start** | Force quit and return to the shelf |
 
-> This repository contains only the runtime, adaptation scripts and build configuration. It ships **no game ROM, save file or log**. Bring your own legitimate game.
+## Notes
 
-Chinese documentation: [README.zh-CN.md](README.zh-CN.md) · [CHANGELOG.md](CHANGELOG.md) · [BUILD.md](BUILD.md) · v0.2 design: [docs/DESIGN-v0.2-shelf.md](docs/DESIGN-v0.2-shelf.md)
+- **Covers** — existing `media/box/<stem>.png` files are never overwritten by the background scan. To regenerate one with the current title-screen extractor, run `python3 /data/store/apps/pocketrm/bin/auto-cover.py --force` (add `--dry-run` to only list games). The game needs a readable `System` data file and a title image under `Graphics/Titles*`; otherwise no cover is produced.
+- **Uninstall** — `sh /data/store/apps/pocketrm/uninstall.sh` restores `systems.conf`, `settings.conf` and the theme icon mapping, then removes the tile and app files. Games, saves, caches and covers in `roms/rpgss/` are kept. Logs go to `/data/roms/rpgss/.pocketrm-cache/`.
+- **Performance** — the `[rpgss]` system uses `perf = balanced`. Heavy VX Ace titles are tight on 1 GB RAM.
+- **v0.2 does not ship** an in-app dual-screen picker, a settings panel or 7z/squashfs support; the game runs on the top screen and `.zip` is the only archive format.
+- **Build record** — toolchain, meson options, local patches and the runtime DT_NEEDED list are in [BUILD.md](BUILD.md); engine version and pinned runtime hash are in Release notes and the table below.
 
----
+### Pinned runtime
 
-## 中文说明
-
-PocketRM 是给 **Anbernic RG DS Plus**（BananaOS 0.8.1，aarch64）用的 **RPG Maker XP / VX / VX Ace 运行时**：
-把游戏放进掌机卡的 `roms/rpgss/`，主菜单的「RPG Maker」系统货架会直接列出每个游戏，选中就能玩。
-内核是适配好的 [mkxp-z](https://github.com/mkxp-z/mkxp-z) 2.4.2（GLES 渲染、ALSA 音频），应用按商店应用形态装在
-`/data/store/apps/pocketrm/`，不再走 Ports 菜单。完整中文文档见 [README.zh-CN.md](README.zh-CN.md)。
-
-### 快速上手
-
-1. **安装**：从 Releases 下载 `PocketRM-v0.2.7-BananaOS-aarch64.zip`，解压到 `/data/store/`（包根直接是
-   `apps/` 和 `tiles/`）。首次运行会调 `install.sh` 把 `[rpgss]` 系统段合并进 `systems.conf`，并把主题图标
-   指向 PocketRM 图标；也可以手动执行 `sh /data/store/apps/pocketrm/install.sh`。
-2. **放游戏**：把游戏文件夹或 `.zip` 放进卡2的 `/run/sd2/roms/rpgss/`（内置存储为 `/data/roms/rpgss/rpgss/` 即
-   `/data/roms/rpgss/`）。文件夹游戏不用改名、不用压缩，后台会自动生成同名 `.rgssdir` 占位文件让它出现在货架上；
-   `.zip` 首次启动会解包到可写缓存。可选 RTP 放 `roms/rpgss/_rtp/{XP,VX,VXAce}/`。
-3. **启动与按键**：在货架选中游戏直接进入。手柄映射对齐 EasyRPG：**A 确定、B 取消/菜单、Y 冲刺（Shift）、
-   X 附加键（X 键）、L/R 翻页、十字键方向**；游戏运行中按 **F + Start 强制退出**（`gw-hotkeys` 发送 SIGTERM）。
-4. **自动封面**：缺封面的游戏会由后台 `bin/auto-cover.py` 从游戏包里解出标题画面并缩放成 320×448 封面：
-   读 `Data/System.rvdata2`（XP 为 `System.rxdata` / `System.rvdata`）的 `@title1_name` / `@title_name`，
-   到 `Graphics/Titles1`（VX/VX Ace）或 `Graphics/Titles`（XP）取图；标题图在散装文件或 `Game.rgss3a` /
-   `Game.rgss2a` / `Game.rgssad` 加密封包里都能读。有 `Titles2` 前景图会按同比例叠加；XP 自定义标题画面
-   （`Graphics/Pictures/Title-BG*.png`）作为兜底。找不到标题图的游戏不生成封面，**不再画文字占位卡**。
-   已有封面默认跳过，`python3 auto-cover.py --force` 可强制重生成。
-5. **存档与日志**：存档写到游戏所在卡的 `roms/savestates/rpgss/<游戏ID>/data/`，不写入游戏原目录；
-   运行日志在 `roms/savestates/rpgss/<游戏ID>/logs/session.log`。
-
-### 中文常见问题
-
-| 现象 | 排查 |
+| Field | Value |
 |---|---|
-| 货架里看不到游戏 | 游戏是否在 `roms/rpgss/`；`systems.conf` 是否有 `[rpgss]` 段、`/run/banana/systems.conf` 合并结果是否包含它；文件夹游戏是否生成了 `<名字>.rgssdir` 占位文件 |
-| 游戏打不开/闪退 | 看 `savestates/rpgss/<游戏ID>/logs/session.log`；常见是 Win32API/字体安装器等 Windows 专用调用、缺 RTP、脚本兼容问题（需要时可放 `patches/`） |
-| 没有封面/封面还是旧图 | 只有缺封面才会生成；加 `--force` 重新跑 `bin/auto-cover.py`；确认游戏内有标题图或 `System` 文件可读 |
-| 游戏内无法退出 | 按 **F + Start** 强制退出；确认 `/usr/libexec/banana/gw-hotkeys` 在掌机上存在且可执行 |
-
----
-
-## Overview
-
-PocketRM runs RPG Maker **XP / VX / VX Ace** games placed on the handheld's card, listed directly by the
-BananaOS native shelf and launched on select. The engine is mkxp-z (C++ / MRI Ruby, GLES rendering). This
-repository adapts it for this KMSDRM-only device without X11/Wayland:
-
-- Graphics: OpenGL ES (`SDL_OPENGL_ES_DRIVER=1`, Panfrost GLES)
-- Audio: ALSA; PulseAudio / PipeWire / JACK / OSS disabled
-- OpenAL and theoraplay are built-in statically to avoid pulling in `libsndio` / `libcairo` and other missing transitive dependencies
-- The runtime reuses the handheld's system SDL2 (dual-screen patched build) and SDL2_image; they are not bundled
-
-v0.2 follows the store-app layout of the sibling project [easyrpg-banana](https://github.com/xboo1985/easyrpg-banana):
-the app lives at `/data/store/apps/pocketrm/` and registers as a native system through the `[rpgss]` section
-in `systems.conf`; it no longer uses the Ports menu.
-
-## Status
-
-### v0.2.7 (released and verified on RG DS Plus / BananaOS 0.8.1)
-
-- Store layout: `apps/pocketrm/` + `tiles/` tile, extracted into `/data/store`
-- System registration: the `[rpgss]` section merges safely into `systems.conf`, everything else preserved byte-for-byte; uninstall reverses it
-- Shelf launch chain: `launch-game.sh %ROM%` receives the game path, unpacks zips to a writable cache, detects the version, generates `mkxp.json`, and places saves
-- Folder games: `<name>.rgssdir` pointer files generated by `auto-cover.py` put folders on the shelf; F + Start force-quit via `gw-hotkeys`
-- Gamepad mapping aligned with EasyRPG: A confirm, B cancel/menu, Y dash (Shift), X extra key, L/R page, D-pad
-- Auto covers (v0.2.7): missing covers are extracted from the game's own title screen (`Graphics/Titles*` in loose files or `Game.rgss3a/.rgss2a/.rgssad` archives) and scaled to 320×448; no text placeholder cards
-- Theme icon mapping, idempotent install/uninstall, dual-card RTP directories and READMEs
-- Helpers: system-section merge, zip nested unpack, theme icon, title-screen cover generation (pure Python + ctypes, no third-party deps)
-
-### Known limitations
-
-- In-app dual-screen picker and settings UI are not implemented yet; the game UI uses the top screen
-- 7z / squashfs archives are not supported (`.zip` only)
-- Heavy VX Ace titles are tight on 1 GB RAM
-
-## Requirements
-
-| Side | Requirement |
-|---|---|
-| Device | Anbernic RG DS Plus (RGDS), aarch64, BananaOS 0.8.1, glibc ≥ 2.35 |
-| System libraries (provided by the device, not bundled) | SDL2 2.32 (dual-screen patched), SDL2_image 2.0.8, glibc / libm / libgcc_s / libstdc++ / zlib / ALSA |
-| Bundled private libraries (`runtime/lib/`) | physfs, ogg, vorbis, vorbisfile, freetype, pixman, uchardet, libffi, png16, brotlidec, brotlicommon |
-| Game data | Player-supplied RGSS1 / RGSS2 / RGSS3 folders; encrypted archives `Game.rgssad/.rgss2a/.rgss3a` are read directly by the engine; `.zip` packs unpack and run |
-
-## Quick start
-
-### 1. Install
-
-Extract the v0.2 store package into `/data/store` (the ZIP root holds `apps/` and `tiles/` directly, no `store/` wrapper):
-
-```
-/data/store/
-├── apps/pocketrm/
-│   ├── launch.sh            Store tile entry (re-register, refresh covers)
-│   ├── launch-game.sh       Shelf entry: takes %ROM%, unpacks cache, detects version, launches engine
-│   ├── install.sh           Idempotent system-section and theme-icon registration
-│   ├── uninstall.sh         Full uninstall (games and saves kept)
-│   ├── bin/                 Section merge, auto-cover, theme icon, zip unpack
-│   ├── runtime/mkxp-z       Runtime binary + lib/ private libraries
-│   ├── patches/             Global Ruby patches (optional)
-│   └── assets/icon.png
-└── tiles/PocketRM.sh        Store tile wrapper + media/box|label covers
-```
-
-Manual install: `sh /data/store/install.sh` (the Store itself does not use this script).
-On first launch `install.sh` registers the `[rpgss]` system in `systems.conf`.
-
-### 2. Place games
-
-Games go under (SD2 preferred, falling back to internal storage):
-
-```
-/run/sd2/roms/rpgss/<game-name>/
-/data/roms/rpgss/<game-name>/
-```
-
-`.zip` packs are also supported in the same folders. Detection:
-
-1. `Library=` in `Game.ini`: `RGSS1xx` → XP, `RGSS2xx` → VX, `RGSS3xx` → VXAce
-2. Without `Game.ini`: `Game.rgss3a` → VXAce, `Game.rgss2a` → VX, `Game.rgssad` → XP
-
-Optional RTP packs:
-
-```
-roms/rpgss/_rtp/XP/
-roms/rpgss/_rtp/VX/
-roms/rpgss/_rtp/VXAce/
-```
-
-### 3. Launch and saves
-
-- Select a game in the main-menu RPG Maker shelf to run; the PocketRM store tile re-registers and refreshes covers
-- Per-game saves go to `roms/savestates/rpgss/<gameID>/data/` on the same card as the game; the game folder is never written to
-- Per-game runtime log: `roms/savestates/rpgss/<gameID>/logs/session.log`
-- Crash status: `/data/roms/rpgss/.pocketrm-exit.status`
+| Engine | mkxp-z 2.4.2 (commit `a8f9d9ee`, GLES backend) |
+| Embedded Ruby | 3.1.3p185 |
+| Runtime binary | `runtime/mkxp-z`, 19,411,640 bytes |
+| Runtime SHA256 | `7ac59ff38778d3da3fcd01a2c6703c438dbb700f06b7dee39dbe4f43f5ae964c` |
+| Private libs | 11 SONAME `.so` files in `runtime/lib/` (physfs, ogg, vorbis, vorbisfile, freetype, pixman, uchardet, libffi, png16, brotlidec, brotlicommon) |
+| System libraries (provided by the device) | SDL2 2.32 (dual-screen patched), SDL2_image 2.0.8, glibc / libm / libgcc_s / libstdc++ / zlib / ALSA |
 
 ## Repository layout
 
 ```
 PocketRM/
 ├── README.md / README.zh-CN.md   # this file (EN / ZH)
-├── CHANGELOG.md                  # release notes
-├── BUILD.md                      # cross-build record (toolchain, options, local patches, artifacts)
+├── CHANGELOG.md                  # release history
+├── BUILD.md                      # cross-build record
 ├── THIRD_PARTY_NOTICES.md        # third-party components and licenses
-├── LICENSE-PocketRM.md            # adaptation-layer MIT license
-│
-├── engine/                       # mkxp-z upstream snapshot (git archive)
-│
-├── packaging/                    # v0.2 store-app packaging layer (original scripts and config)
-│   ├── build-package.sh          # Assemble apps/ + tiles/, zip, generate SHA256SUMS
-│   ├── install-package.sh        # Convenience manual installer at the ZIP root
+├── LICENSE-PocketRM.md           # adaptation-layer MIT license
+├── assets/                       # logo and README badges
+├── packaging/                    # v0.2 store-app packaging layer
+│   ├── build-package.sh          # assemble apps/ + tiles/, zip, SHA256SUMS
+│   ├── install-package.sh        # convenience manual installer at ZIP root
 │   ├── app/
 │   │   ├── launch.sh / launch-game.sh / install.sh / uninstall.sh
 │   │   ├── bin/merge-systems.py  # [rpgss] section merge / remove
-│   │   ├── bin/auto-cover.py     # Extract title-screen covers for missing games
-│   │   ├── bin/shelf-icon.py     # Theme icon mapping install / restore
-│   │   ├── bin/unpack-game.py    # Locate and flatten nested zip contents
-│   │   └── patches/              # Global Ruby patches
-│   └── tiles/PocketRM.sh         # Store tile wrapper
-│
-├── porting/                      # v0.1.1 Ports layout (historical reference, not shipped in v0.2)
-├── build/                        # Cross-build configuration
-└── patches/                      # Upstream source patches
+│   │   ├── bin/auto-cover.py     # extract title-screen covers for missing games
+│   │   ├── bin/shelf-icon.py     # theme icon mapping install / restore
+│   │   ├── bin/unpack-game.py    # locate and flatten nested zip contents
+│   │   └── patches/              # global Ruby patches
+│   └── tiles/PocketRM.sh         # store tile wrapper
+├── engine/                       # mkxp-z upstream snapshot (git archive)
+├── porting/                      # v0.1.1 Ports layout (historical)
+├── build/                        # cross-build configuration
+└── patches/                      # upstream source patches
 ```
 
-## Build from source
+## Build / package
 
-Host: x86_64 Linux (Ubuntu 22.04) cross-compiling to aarch64. Full toolchain, sysroot list and local changes are in [BUILD.md](BUILD.md).
-
-```bash
-# 1. Toolchain
-sudo apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-                 qemu-aarch64-static meson ninja-build pkg-config cmake ruby
-
-# 2. Prepare the aarch64 sysroot (/opt/sysroot-arm64, see BUILD.md for the list)
-
-# 3. Build
-cd build
-bash reproduce.sh
-# artifact: build-arm64/mkxp-z.aarch64
-```
-
-Package with the built runtime:
+Host: x86_64 Linux cross-compiling to aarch64; full toolchain and local changes are in [BUILD.md](BUILD.md).
 
 ```bash
-# Option A: point at a runtime dir with mkxp-z and lib/
+# 1. Toolchain and sysroot: see BUILD.md
+cd build && bash reproduce.sh          # artifact: build-arm64/mkxp-z.aarch64
+
+# 2. Package with the built runtime
 POCKETRM_RUNTIME_DIR=/path/to/runtime sh packaging/build-package.sh
-# Option B: extract runtime/ from a v0.1.1-style port ZIP
+# or reuse the runtime from a v0.1.1-style port ZIP:
 POCKETRM_RUNTIME_ZIP=/path/to/PocketRM-aarch64-port.zip sh packaging/build-package.sh
 # artifact: dist/PocketRM-v<VER>-BananaOS-aarch64.zip
 ```
 
-Scripts use **LF line endings** (enforced by the repo `.gitattributes`).
+Scripts use **LF line endings** (enforced by `.gitattributes`).
 
-## Runtime behavior
+## Credits and sources
 
-### RGSS detection
-
-`Library=` in `Game.ini` first (RGSS1xx/2xx/3xx); then `Game.rgss3a` → VXAce, `Game.rgss2a` → VX, `Game.rgssad` → XP.
-
-### Configuration generation
-
-The launcher writes `mkxp.json` into the run directory (the game folder is untouched):
-
-- Saves go through `XDG_DATA_HOME` + `dataPathOrg/dataPathApp` into `SDL_GetPrefPath`
-- The patch layer directory is attached via PhysFS; a game's own `mkxp.json` is merged as the base, preserving its feel settings
-- Font fallback: `wqy-microhei` / `wenquanyi micro hei` / `noto sans cjk sc`; `simhei / simsun / ms gothic` map to WenQuanYi
-
-### Runtime environment variables
-
-| Variable | Value | Purpose |
-|---|---|---|
-| `SDL_AUDIODRIVER` | `alsa` | Audio backend |
-| `SDL_OPENGL_ES_DRIVER` | `1` | Force the GLES path |
-| `SDL_KMSDRM_FIRST` | `DSI-2` (overridable via `BANANA_TOP`) | Select the top-screen CRTC (BananaOS SDL patch) |
-| `SDL_TOUCH_MOUSE_EVENTS` | `0` | Suppress touch-to-mouse events |
-| `XDG_RUNTIME_DIR` | `/run` | Runtime directory |
-| `LD_LIBRARY_PATH` | `runtime/lib` | Bundled private library search path |
-
-## Troubleshooting
-
-| Symptom | Check |
-|---|---|
-| Crashes on launch | `<gameID>/logs/session.log`; script permissions and LF endings; `runtime/mkxp-z` and `runtime/lib/` present |
-| Game missing from shelf | Game under `roms/rpgss/`; `[rpgss]` section in `systems.conf`; merged result in `/run/banana/systems.conf` |
-| Black screen / `EGL_BAD_*` | `SDL_OPENGL_ES_DRIVER=1` effective; confirm a Panfrost GLES context on the device; `eglinfo` for the EGL environment |
-| No audio | `SDL_AUDIODRIVER=alsa`; `/proc/asound/cards`; PulseAudio/PipeWire not taking over |
-| Missing library at launch | Cross-check the DT_NEEDED list in `BUILD.md`; private libraries in `runtime/lib/`; no collision with device system libraries |
-| Script error / white text / hang | `<gameID>/logs/session.log`; missing RTP, missing font, or a Windows-only API (Win32API, font installer) |
-| Cover missing or stale | Auto-cover only fills games without a cover; run `python3 /data/store/apps/pocketrm/bin/auto-cover.py --force`; the game needs a readable `System` data file and title image under `Graphics/Titles*` |
-| Killed while switching graphics | VXAce heavy titles are tight on 1 GB RAM; lower the engine image cache, enable zram (later optimization) |
-
-## Roadmap
-
-| Phase | Deliverable | Acceptance |
-|---|---|---|
-| P0 Foundation | Cross-compiled mkxp-z aarch64/GLES binary; one XP game launches from CLI | Title screen, map movement, audio, A/B confirm/cancel on the top screen |
-| P1 Shelf MVP | Store app + system registration + shelf launch chain + save path + exit cleanup | Multiple games listed in the shelf, launch/exit, saves persisted, original folders untouched |
-| P2 Dual-screen | Lower touchpad + quick bar + screen sleep; in-app picker | Two processes hold separate CRTCs; touchpad moves the cursor accurately; hotkeys can pause the game |
-| P3 Toolchain | Converter, cover scraper, LAN push, upgrade package | Single-file archive converts and runs; upgrade keeps `data/` |
-| P4 Enhancements | Cheat/debug panel, speed-up, snapshot rollback | Panel on dual screen; snapshots roll back with hash verification |
-
-## License and third-party
-
-- Engine mkxp-z: **GPLv2+** (`engine/COPYING`); this build does not enable the openssl option
-- Adaptation-layer scripts and config (`packaging/`, `build/`, `patches/`): **MIT** (`LICENSE-PocketRM.md`)
-- Licenses and upstream URLs for every statically/dynamically linked component: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-- This release does not distribute game ROMs, saves or logs; players supply their own legitimate games.
+PocketRM's adaptation layer (`packaging/`, `build/`, `patches/`) is **MIT** (see [LICENSE-PocketRM.md](LICENSE-PocketRM.md)). The engine is [mkxp-z](https://github.com/mkxp-z/mkxp-z) under **GPLv2+** (`engine/COPYING`); bundled components and their upstream URLs are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This repository ships only runtime, scripts and build configuration — no game ROM, save or log.
