@@ -127,14 +127,47 @@ fi
 [ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgss2a" ] || [ -f "$GAME_DIR/game.rgss2a" ]; } && VER=2
 [ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgssad" ] || [ -f "$GAME_DIR/game.rgssad" ]; } && VER=1
 
-# ---- RTP 搜索路径（两卡顺序）----
-RTP_JSON=""
-for p in /run/sd2/roms/rpgss/_rtp "$DATA/roms/rpgss/_rtp"; do
-    if [ -d "$p" ]; then
-        RTP_JSON="\"$p/XP\",\"$p/VX\",\"$p/VXAce\","
-        break
-    fi
+# ---- RTP 搜索路径（两卡都看）----
+# RTP 素材不随主包分发（三套合计约 250 MB）。用户自行下载 PocketRM-RTP-<ENG>.zip
+# 放到任意一张卡的 roms/rpgss/ 下，首次启动时自动展开到同卡 roms/rpgss/_rtp/<ENG>/，
+# 展开成功写 .<ENG>.zip-stamp（源 zip 的 mtime+size），之后不再重复。
+# 文件名必须是 PocketRM-RTP-XP.zip / PocketRM-RTP-VX.zip / PocketRM-RTP-VXAce.zip，
+# zip 里顶层就是 <ENG>/Audio|Graphics|Fonts。
+for _card in /run/sd2 "$DATA"; do
+    _root=$_card/roms/rpgss/_rtp
+    for _z in "$_card/roms/rpgss"/PocketRM-RTP-*.zip; do
+        [ -f "$_z" ] || continue
+        _eng=$(basename "$_z" .zip); _eng=${_eng#PocketRM-RTP-}
+        case "$_eng" in XP|VX|VXAce) ;; *) continue ;; esac
+        _stamp="$_root/.$_eng.zip-stamp"
+        _sig=$(stat -c '%Y-%s' "$_z" 2>/dev/null || echo unknown)
+        if [ ! -f "$_stamp" ] || [ "$(cat "$_stamp" 2>/dev/null)" != "$_sig" ]; then
+            if command -v unzip >/dev/null 2>&1; then
+                mkdir -p "$_root" 2>/dev/null
+                if unzip -o -q "$_z" -d "$_root" >/dev/null 2>&1; then
+                    printf '%s' "$_sig" > "$_stamp" 2>/dev/null || true
+                    log "RTP: 已展开 $(basename "$_z") -> $_root/$_eng"
+                else
+                    log "RTP: 展开失败 $(basename "$_z")"
+                fi
+            fi
+        fi
+    done
 done
+
+# 两卡的 _rtp 都加入搜索路径（旧版见到 SD2 的 _rtp 就 break，/data 上的放不进来）
+RTP_JSON=""
+RTP_FOUND=""
+for p in /run/sd2/roms/rpgss/_rtp "$DATA/roms/rpgss/_rtp"; do
+    for e in XP VX VXAce; do
+        if [ -d "$p/$e" ]; then
+            RTP_JSON="$RTP_JSON\"$p/$e\","
+            RTP_FOUND="$RTP_FOUND $e@$p"
+        fi
+    done
+done
+RTP_JSON=${RTP_JSON%,}
+if [ -n "$RTP_FOUND" ]; then log "RTP:$RTP_FOUND"; else log "RTP: 未找到（缺 RTP 的游戏会报 ENOENT）"; fi
 
 RUN=$SAVE/run
 rm -rf "$RUN"; mkdir -p "$RUN" || die "无法创建运行目录"
@@ -176,7 +209,7 @@ cat > "$RUN/mkxp.json" <<JSON
   "dataPathApp": "$ID",
   "patches": [${PATCH_JSON}],
   "preloadScript": [${PRELOAD_JSON}],
-  "RTP": [${RTP_JSON%,}],
+  "RTP": [${RTP_JSON}],
   "windowTitle": "PocketRM",
   "fullscreen": true,
   "winResizable": false,

@@ -15,10 +15,10 @@
 
 > **Unofficial.** PocketRM is an unofficial app for BananaOS. It is not made, endorsed or supported by the BananaOS developers, and is not affiliated with them. Support and bug reports go to this project's own [issue tracker](https://github.com/xboo1985/PocketRM/issues), not to the BananaOS project.
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.10"><strong>v0.2.10 · Stable</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.11"><strong>v0.2.11 · Stable</strong></a> · BananaOS 0.8.1</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.10/PocketRM-v0.2.10-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.11/PocketRM-v0.2.11-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="#rtp-packs-optional">RTP packs</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
 </p>
 
 ## What this is
@@ -30,6 +30,9 @@ PocketRM runs **RPG Maker XP / VX / VX Ace** games on the Anbernic RG DS Plus. T
 - **EasyRPG-aligned controls and force-quit (v0.2.4 / v0.2.5)** — `launch-game.sh` exports `SDL_GAMECONTROLLERCONFIG` so the labels match EasyRPG on the same device: **A** confirm, **B** cancel/menu, **Y** dash (Shift), **X** extra key, **L/R** page, D-pad directions. While a game runs, **F + Start** sends SIGTERM through the system `/usr/libexec/banana/gw-hotkeys` and returns to the shelf.
 - **Zip cache and save placement** — `.zip` games are unpacked to a writable cache (`roms/rpgss/.pocketrm-cache/<md5>/`); the game folder itself is never written to. Saves go to `roms/savestates/rpgss/<gameID>/data/` on the same card as the game; each run writes `logs/launcher.log` (path, RGSS version, effective config, exit code, duration) and `logs/session.log` (engine output, previous run kept as `session.prev.log`).
 - **Win32API fallback (v0.2.10)** — RPG Maker-era games call `Win32API.new('kernel32' / 'user32', ...)` for volume, fake fullscreen or window tricks. mkxp-z's MiniFFI raises `RuntimeError` when the DLL is missing, which happens while the game's scripts load — the game then dies before its title screen. `patches/000-win32-stub.rb` is now run through `mkxp.json` `preloadScript`, turning an unloadable library into a no-op whose `call` returns 0; libraries that do load keep the original behaviour.
+- **Ruby 1.8 attribute compat (v0.2.11)** — old RGSS scripts write `attr_accessor :$book1`. Ruby 1.8 tolerated it, Ruby 3.1 raises `NameError: invalid attribute name '$book1'` while the scripts load. `patches/001-ruby18-attrs.rb` (also run via `preloadScript`) filters `$`-prefixed names out of `attr_accessor` / `attr_reader` / `attr_writer` and keeps the rest unchanged; fixes e.g. the 2005 RMXP title *黑暗圣剑传说* (`blackan`, `002:Game_Temp:58`).
+- **RTP as separate optional packs (v0.2.11)** — the three official RTP sets are ~250 MB and are **not** bundled in the app ZIP (still 11.2 MiB). Download `PocketRM-RTP-XP.zip` / `PocketRM-RTP-VX.zip` / `PocketRM-RTP-VXAce.zip` from the Release assets and extract them yourself into `roms/rpgss/_rtp/{XP,VX,VXAce}/`; or drop the ZIPs into `roms/rpgss/` and `launch-game.sh` unpacks them on first launch. See [RTP packs](#rtp-packs-optional).
+- **Both-card RTP search (v0.2.11)** — RTP folders found on either card (`/run/sd2/roms/rpgss/_rtp`, `/data/roms/rpgss/_rtp`) all go into `mkxp.json` `RTP` and are logged as `RTP: …` in `launcher.log`; earlier builds stopped at the first card that had `_rtp`.
 - **Script compatibility fixes (v0.2.6)** — when a game ships both `Game.rgss3a` and a loose `Data/Scripts.rvdata2`, the game directory is put first in `mkxp.json` `patches` so loose compatibility scripts override the stale copy inside the archive; the game's own `mkxp.json` is merged as a base.
 - **Bundled runtime** — a statically linked Ruby 3.1.3p185, OpenAL-soft, SDL2_sound and theoraplay plus 11 private SONAME libraries in `runtime/lib/`; graphics use the handheld's system SDL2 (dual-screen patched) and SDL2_image, audio uses ALSA.
 - **Native shelf icon + idempotent install/uninstall** — `install.sh` merges `[rpgss]` into `systems.conf` byte-preservingly, maps `icons.rpgss` in the active theme json (`shelf-icon.py`) and creates RTP folders on both cards. `uninstall.sh` reverses the registration and removes the app while keeping games, saves and covers.
@@ -44,12 +47,40 @@ PocketRM runs **RPG Maker XP / VX / VX Ace** games on the Anbernic RG DS Plus. T
 
 On **RG DS / RG DS Plus** (BananaOS 0.8.1):
 
-1. Download the [v0.2.10 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.10/PocketRM-v0.2.10-BananaOS-aarch64.zip).
+1. Download the [v0.2.11 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.11/PocketRM-v0.2.11-BananaOS-aarch64.zip).
 2. Extract it into the **`/data/store` folder** of the first card. The ZIP root holds `apps/` and `tiles/` directly — no `store/` wrapper and no `roms/ports/` entries.
 3. Open the **PocketRM** tile once — `launch.sh` registers the app on first start. You can also run `sh /data/store/apps/pocketrm/install.sh` manually.
 4. Put your own RPG Maker XP / VX / VX Ace game **folders** (with `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`) or `.zip` packs into `roms/rpgss/` on either card. The ZIP contains no commercial games.
+5. If a game needs the RPG Maker RTP, download and extract the RTP pack(s) yourself — see [RTP packs](#rtp-packs-optional).
 
-Games are detected from `Library=` in `Game.ini` (`RGSS1xx` → XP, `RGSS2xx` → VX, `RGSS3xx` → VX Ace) or, without `Game.ini`, from `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`. Optional RTP packs go in `roms/rpgss/_rtp/{XP,VX,VXAce}/`.
+Games are detected from `Library=` in `Game.ini` (`RGSS1xx` → XP, `RGSS2xx` → VX, `RGSS3xx` → VX Ace) or, without `Game.ini`, from `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`. RTP material goes in `roms/rpgss/_rtp/{XP,VX,VXAce}/` on either card; RTP is **not** included in the app package.
+
+## RTP packs (optional)
+
+The RPG Maker runtime packages are big (XP 20 MB, VX 39 MB, VX Ace 193 MB — ~250 MB in total, mostly PNG/OGG that do not compress further), so PocketRM does not ship them inside the app ZIP. **Download the pack(s) you need and extract them yourself.** Games that rely on RTP assets without them fail at startup with `No such file or directory - Graphics/Titles1/Fountain` (for example).
+
+Release assets (official KADOKAWA/Enterbrain RTP, repacked unmodified):
+
+| Asset | Engine | Extracted size | Extract to |
+|---|---|---|---|
+| `PocketRM-RTP-XP.zip` | RPG Maker XP (RGSS1) | 20.3 MB | `roms/rpgss/_rtp/XP/` |
+| `PocketRM-RTP-VX.zip` | RPG Maker VX (RGSS2) | 39.0 MB | `roms/rpgss/_rtp/VX/` |
+| `PocketRM-RTP-VXAce.zip` | RPG Maker VX Ace (RGSS3) | 193.2 MB | `roms/rpgss/_rtp/VXAce/` |
+
+Pick the card you want the RTP on (SD2 or `/data`), extract the ZIPs there so the layout is:
+
+```
+<card>/roms/rpgss/_rtp/
+├── XP/     {Graphics, Audio}
+├── VX/     {Graphics, Audio, Fonts}
+└── VXAce/  {Graphics, Audio, Fonts}
+```
+
+`_rtp/VXAce/Graphics/Titles1/Fountain.png` existing is a quick check that VX Ace is in place. Both cards are searched (`v0.2.11`).
+
+Convenience: instead of extracting by hand you may drop `PocketRM-RTP-XP.zip` / `-VX.zip` / `-VXAce.zip` into `<card>/roms/rpgss/`. `launch-game.sh` then unpacks them into `<card>/roms/rpgss/_rtp/<ENG>/` on the next game start and remembers the source ZIP via `<card>/roms/rpgss/_rtp/.<ENG>.zip-stamp`, so it only happens once. The ZIP file names must match exactly.
+
+You can also fetch them directly from KADOKAWA: `xp_rtp104e.exe`, `vx_rtp102e.zip`, `RPGVXAce_RTP.zip` under `https://dl.komodo.jp/rpgmakerweb/run-time-packages/` — the two installers are Inno Setup archives and need `innoextract`; the folder layout inside must still be `XP/`, `VX/`, `VXAce/` under `_rtp/`.
 
 ## Controls
 

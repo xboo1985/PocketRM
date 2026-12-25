@@ -2,6 +2,29 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.11] - 2026-12-26
+
+### RTP 独立资源包 + 双卡 RTP 搜索 + Ruby 1.8 属性兼容
+
+- **RTP 不再进主包，改为单独资源包（需自行下载解压）**：三套官方 RTP 合计约
+  250 MB（XP 20.3 MB / VX 39.0 MB / VX Ace 193.2 MB），全部是 PNG/OGG 这类已压缩
+  素材，塞进安装包只会让主包从 11.2 MiB 涨到 240 MB+。主包维持原样；Release 另挂三个
+  附件 `PocketRM-RTP-XP.zip`、`PocketRM-RTP-VX.zip`、`PocketRM-RTP-VXAce.zip`，
+  下载后解压到任意一张卡的 `roms/rpgss/_rtp/{XP,VX,VXAce}/`（README 有目录图与校验点）。
+- **`launch-game.sh` 支持「卡上放 zip 自动展开」**：把 `PocketRM-RTP-<ENG>.zip` 放到
+  `<卡>/roms/rpgss/`，启动时自动 `unzip` 到同卡 `_rtp/<ENG>/`，并用
+  `_rtp/.<ENG>.zip-stamp`（源 zip 的 mtime+size）避免重复解压。文件名须为
+  `PocketRM-RTP-XP.zip` / `-VX.zip` / `-VXAce.zip`，zip 顶层即 `<ENG>/Audio|Graphics|Fonts`。
+- **双卡 RTP 搜索修复**：旧版 `launch-game.sh` 见到 `/run/sd2/roms/rpgss/_rtp` 存在
+  就 `break`，`/data` 上的 RTP 永远进不了 `mkxp.json` 的 `RTP` 数组。现在两张卡上
+  实际存在的 `{XP,VX,VXAce}` 子目录全部加入，并在 `launcher.log` 写一行 `RTP: …`。
+- **Ruby 1.8 属性名兼容补丁**：新增 `packaging/app/patches/001-ruby18-attrs.rb`，
+  把 `attr_accessor :$book1` 之类 `$` 开头的属性名过滤掉（Ruby 1.8 不报错，Ruby 3.1
+  抛 `NameError: invalid attribute name '$book1'`）。修复《黑暗圣剑传说》（`blackan`）
+  在脚本加载阶段 `002:Game_Temp:58` 的秒退；补丁同样经 `preloadScript` 执行。
+- README（中 / 英）、应用内 `README.txt`、`patches/README.txt` 同步更新；
+  v0.2.10 的 Win32API 兜底与每局日志、v0.2.9 的商店钩子照常包含。
+
 ## [0.2.10] - 2026-12-26
 
 ### Win32API 兜底 + 每局可读日志

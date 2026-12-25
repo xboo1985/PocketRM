@@ -15,10 +15,10 @@
 
 > **非官方声明。** PocketRM 是一款面向 BananaOS 的非官方应用，并非由 BananaOS 开发者制作、认可或支持，也不与其存在任何关联。支持与问题反馈请提交到本项目自己的 [issue 追踪器](https://github.com/xboo1985/PocketRM/issues)，而非 BananaOS 项目。
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.10"><strong>v0.2.10 · 正式版</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.11"><strong>v0.2.11 · 正式版</strong></a> · BananaOS 0.8.1</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.10/PocketRM-v0.2.10-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.11/PocketRM-v0.2.11-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="#rtp-资源包可选">RTP 资源包</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
 </p>
 
 ## 这是什么
@@ -30,6 +30,9 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 - **按键对齐 EasyRPG 与强制退出（v0.2.4 / v0.2.5）** —— `launch-game.sh` 导出 `SDL_GAMECONTROLLERCONFIG`，键帽与同机 EasyRPG 一致：**A** 确定、**B** 取消/菜单、**Y** 冲刺（Shift）、**X** 附加键、**L/R** 翻页、十字键方向。游戏运行中按 **F + Start**，经系统 `/usr/libexec/banana/gw-hotkeys` 发送 SIGTERM 强制退出并回到货架。
 - **zip 缓存与存档落点** —— `.zip` 游戏解包到可写缓存（`roms/rpgss/.pocketrm-cache/<md5>/`），不写入游戏原目录。存档落在游戏所在卡的 `roms/savestates/rpgss/<游戏ID>/data/`；每局会写 `logs/launcher.log`（路径、RGSS 版本、生效配置、退出码、时长）和 `logs/session.log`（引擎输出，上一份保留为 `session.prev.log`）。
 - **Win32API 兜底（v0.2.10）** —— RPG Maker 时代的游戏常用 `Win32API.new('kernel32' / 'user32', ...)` 做音量、假全屏、窗口技巧。mkxp-z 的 MiniFFI 在 DLL 不存在时直接抛 `RuntimeError`，而这发生在脚本加载阶段，游戏还没到标题画面就退出。`patches/000-win32-stub.rb` 现在通过 `mkxp.json` 的 `preloadScript` 先执行，把加载不到的库变成返回 0 的空操作；能加载的库仍走原实现。
+- **Ruby 1.8 属性名兼容（v0.2.11）** —— 老 RGSS 脚本会写 `attr_accessor :$book1`：Ruby 1.8 不报错，Ruby 3.1 在脚本加载阶段抛 `NameError: invalid attribute name '$book1'`。`patches/001-ruby18-attrs.rb`（同样走 `preloadScript`）把 `$` 开头的名字从 `attr_accessor` / `attr_reader` / `attr_writer` 里过滤掉，其余照常定义；修复 2005 年的 RMXP 作品《黑暗圣剑传说》（`blackan`，`002:Game_Temp:58`）。
+- **RTP 不进主包、改为单独资源包（v0.2.11）** —— 三套官方 RTP 合计约 250 MB，**不**打进应用 ZIP（主包仍是 11.2 MiB）。请到 Release 附件自行下载 `PocketRM-RTP-XP.zip` / `PocketRM-RTP-VX.zip` / `PocketRM-RTP-VXAce.zip`，解压到 `roms/rpgss/_rtp/{XP,VX,VXAce}/`；也可以把 ZIP 放到 `roms/rpgss/`，`launch-game.sh` 首次启动时会替你自动展开。详见 [RTP 资源包](#rtp-资源包可选)。
+- **双卡 RTP 搜索（v0.2.11）** —— 两张卡上找到的 `_rtp`（`/run/sd2/roms/rpgss/_rtp`、`/data/roms/rpgss/_rtp`）都会进入 `mkxp.json` 的 `RTP` 数组，并写一行 `RTP: …` 进 `launcher.log`；旧版见到第一张卡的 `_rtp` 就停下，另一张卡上的 RTP 用不上。
 - **脚本兼容修复（v0.2.6）** —— 游戏同时带 `Game.rgss3a` 和散装 `Data/Scripts.rvdata2` 时，把游戏目录放到 `mkxp.json` 的 `patches` 最前面，让散装兼容脚本覆盖档案里的旧副本；游戏自带 `mkxp.json` 作为基底合并。
 - **内置运行时** —— 静态编译 Ruby 3.1.3p185、OpenAL-soft、SDL2_sound、theoraplay，加 `runtime/lib/` 里 11 个私有 SONAME 库；图形复用掌机系统 SDL2（双屏补丁版）与 SDL2_image，音频走 ALSA。
 - **系统货架图标 + 幂等安装/卸载** —— `install.sh` 逐字节保留地把 `[rpgss]` 合并进 `systems.conf`，用 `shelf-icon.py` 把 `icons.rpgss` 写入当前主题 json，并在两卡创建 RTP 目录。`uninstall.sh` 反向还原注册并移除应用，游戏、存档与封面全部保留。
@@ -44,12 +47,40 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 
 在 **RG DS / RG DS Plus**（BananaOS 0.8.1）上：
 
-1. 下载 [v0.2.10 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.10/PocketRM-v0.2.10-BananaOS-aarch64.zip)；
+1. 下载 [v0.2.11 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.11/PocketRM-v0.2.11-BananaOS-aarch64.zip)；
 2. 解压到第一张卡的 **`/data/store` 目录**。ZIP 顶层直接是 `apps/` 和 `tiles/`，没有 `store/` 外层，也没有 `roms/ports/`；
 3. 打开 **PocketRM** 磁贴一次，`launch.sh` 会自动完成注册；也可手动运行 `sh /data/store/apps/pocketrm/install.sh`；
-4. 把你自己的 RPG Maker XP / VX / VX Ace 游戏**文件夹**（含 `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`）或 `.zip` 包放到任意一张卡的 `roms/rpgss/`。ZIP 不含任何商业游戏。
+4. 把你自己的 RPG Maker XP / VX / VX Ace 游戏**文件夹**（含 `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`）或 `.zip` 包放到任意一张卡的 `roms/rpgss/`。ZIP 不含任何商业游戏；
+5. 游戏需要 RTP 素材时，RTP 资源包要**自行下载并解压**，见 [RTP 资源包](#rtp-资源包可选)。
 
-游戏版本按 `Game.ini` 的 `Library=` 识别（`RGSS1xx` → XP，`RGSS2xx` → VX，`RGSS3xx` → VX Ace）；没有 `Game.ini` 时按 `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad` 判断。可选 RTP 放到 `roms/rpgss/_rtp/{XP,VX,VXAce}/`。
+游戏版本按 `Game.ini` 的 `Library=` 识别（`RGSS1xx` → XP，`RGSS2xx` → VX，`RGSS3xx` → VX Ace）；没有 `Game.ini` 时按 `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad` 判断。RTP 素材放到任意一张卡（SD2 或 `/data`）的 `roms/rpgss/_rtp/{XP,VX,VXAce}/`；**RTP 不在应用安装包里**。
+
+## RTP 资源包（可选）
+
+RPG Maker 官方运行库体积很大（XP 20 MB、VX 39 MB、VX Ace 193 MB，合计约 250 MB，几乎全是 PNG/OGG，再压缩也小不了多少），所以 PocketRM **不把它打进应用包**。需要 RTP 的玩家请**自行下载对应资源包并解压**——缺少 RTP 素材的游戏会在启动时报 `No such file or directory - Graphics/Titles1/Fountain`（举例）然后秒退。
+
+Release 附件（KADOKAWA/Enterbrain 官方 RTP 原样重新打包）：
+
+| 附件 | 引擎 | 解压后体积 | 解压到 |
+|---|---|---|---|
+| `PocketRM-RTP-XP.zip` | RPG Maker XP（RGSS1） | 20.3 MB | `roms/rpgss/_rtp/XP/` |
+| `PocketRM-RTP-VX.zip` | RPG Maker VX（RGSS2） | 39.0 MB | `roms/rpgss/_rtp/VX/` |
+| `PocketRM-RTP-VXAce.zip` | RPG Maker VX Ace（RGSS3） | 193.2 MB | `roms/rpgss/_rtp/VXAce/` |
+
+选你要放的那张卡（SD2 或内置 `/data`），解压到 `roms/rpgss/_rtp/` 下，最终目录结构应为：
+
+```
+<卡>/roms/rpgss/_rtp/
+├── XP/     {Graphics, Audio}
+├── VX/     {Graphics, Audio, Fonts}
+└── VXAce/  {Graphics, Audio, Fonts}
+```
+
+快速检查：`_rtp/VXAce/Graphics/Titles1/Fountain.png` 存在即 VX Ace 已就位。两张卡都会搜索（v0.2.11）。
+
+省事做法：也可以不手动解压，直接把 `PocketRM-RTP-XP.zip` / `-VX.zip` / `-VXAce.zip` 放到 `<卡>/roms/rpgss/` 下，`launch-game.sh` 会在下次启动游戏时自动展开到 `<卡>/roms/rpgss/_rtp/<ENG>/`，并用 `<卡>/roms/rpgss/_rtp/.<ENG>.zip-stamp` 记住源 ZIP，不会重复解压。ZIP 文件名必须完全一致。
+
+也可以直接从官方下载：`https://dl.komodo.jp/rpgmakerweb/run-time-packages/` 下的 `xp_rtp104e.exe`、`vx_rtp102e.zip`、`RPGVXAce_RTP.zip`（前两个是 Inno Setup 安装包，需要用 `innoextract` 解；解出来的目录放到 `_rtp/` 下时文件夹名必须是 `XP` / `VX` / `VXAce`）。
 
 ## 按键说明
 
