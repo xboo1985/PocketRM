@@ -1,0 +1,26 @@
+# ---- 构建产物 ----
+build-arm64/
+build/*/
+*.ninja
+*.o
+*.a
+*.so
+*.so.*
+/meson-info/
+/meson-logs/
+compile_commands.json
+
+# ---- 随包发布的运行时二进制（Release 附件另发）----
+porting/runtime/
+
+# ---- 发布压缩包 / 校验文件 ----
+*.zip
+*.tar.gz
+*.sha256
+
+# ---- 编辑器 / 系统垃圾 ----
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

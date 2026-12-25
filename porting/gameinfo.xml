@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./PocketRM.sh</path>
+    <name>PocketRM</name>
+    <desc>RPG Maker XP / VX / VX Ace 运行时（mkxp-z + OpenGL ES）。把游戏文件夹放进 roms/rpgss/ 即可。</desc>
+    <image>./images/PocketRM.png</image>
+    <rating>0.9</rating>
+    <releasedate>20251225T000000</releasedate>
+    <developer>PocketRM</developer>
+    <publisher>PocketRM</publisher>
+    <genre>Runtime</genre>
+  </game>
+</gameList>

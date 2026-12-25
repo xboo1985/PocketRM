@@ -1,0 +1,10 @@
+{
+  "lang": "zh_CN",
+  "renderScale": "native",
+  "smooth": true,
+  "fpsCap": 60,
+  "volume": 80,
+  "saveBackups": 5,
+  "dsQuickBar": true,
+  "defaultRuntime": "mkxpz"
+}
