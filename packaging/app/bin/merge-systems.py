@@ -18,7 +18,9 @@ RPGSS_BLOCK = [
     "name = RPG Maker XP / VX / VX Ace\n",
     "maker = PocketRM\n",
     "folder = rpgss\n",
-    "ext = zip rgssad rgss2a rgss3a\n",
+    # rgssdir = 文件夹游戏的占位文件（<名字>.rgssdir，内容为文件夹相对路径）。
+    # 货架只扫扩展名匹配的文件、不列文件夹，auto-cover.py 会为游戏文件夹自动补占位。
+    "ext = zip rgssad rgss2a rgss3a rgssdir\n",
     "run = /data/store/apps/pocketrm/launch-game.sh %ROM%\n",
     # mkxp-z 解释器比 EasyRPG 重，不用 powersave 锁频；真机若掉帧再调 steady。
     "perf = balanced\n",

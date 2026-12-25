@@ -16,6 +16,23 @@ die()  { echo "[PocketRM][ERROR] $*" >&2; exit 1; }
 [ -n "$GAME" ] || die "未收到游戏路径"
 [ -e "$GAME" ] || die "找不到游戏: $GAME"
 
+# 文件夹游戏的占位文件：<名字>.rgssdir（第一行 = 游戏文件夹相对 rpgss 根的路径）。
+# 货架只列扩展名匹配 ext 的文件、不列文件夹；auto-cover.py 作为 changed 回调
+# 会为每个游戏文件夹自动补一个占位文件，这里收到后切回真正的文件夹。
+case "$ORIG_GAME" in
+    *.rgssdir|*.RGSSDIR)
+        BASE=$(dirname "$ORIG_GAME")
+        REL=$(head -n 1 "$ORIG_GAME" | tr -d '\r\n')
+        if [ -z "$REL" ]; then
+            REL=$(basename "$ORIG_GAME" | tr -d '\n')
+            REL=${REL%.*}; REL=${REL%.*}
+        fi
+        TARGET=$BASE/$REL
+        [ -d "$TARGET" ] || die "找不到游戏文件夹: $TARGET（占位文件 $ORIG_GAME 指向的目录不存在）"
+        GAME=$TARGET
+        ;;
+esac
+
 # 后台补封面（幂等、锁目录、timeout、丢弃输出，不阻塞游戏启动）。
 if [ -f "$APP/bin/auto-cover.py" ] && mkdir /tmp/pocketrm-autocover.lock 2>/dev/null; then
     setsid sh -c 'timeout 90 python3 /data/store/apps/pocketrm/bin/auto-cover.py >/dev/null 2>&1; rmdir /tmp/pocketrm-autocover.lock 2>/dev/null' >/dev/null 2>&1 &
@@ -58,7 +75,9 @@ case "$ORIG_GAME" in
     *.zip|*.ZIP) STEM=$(basename "$ORIG_GAME" | tr -d '\n'); STEM=${STEM%.*} ;;
     *)           STEM=$(basename "$GAME_DIR" | tr -d '\n') ;;
 esac
-ID=$(printf '%s' "$STEM" | tr -c 'A-Za-z0-9._-' '_')
+# 保留中文与空格以外的标点替换：中文游戏名（光明王传说）不能全被清成下划线，
+# 否则不同中文游戏会撞到同一个存档目录。
+ID=$(python3 -c 'import sys,re; s=re.sub(r"[^\w.-]+","_",sys.argv[1],flags=re.UNICODE).strip("._-"); print(s or "pocketrm-game")' "$STEM" 2>/dev/null) || ID=$(printf '%s' "$STEM" | tr -c 'A-Za-z0-9._-' '_')
 [ -n "$ID" ] || ID=pocketrm-game
 
 # 存档根跟随游戏所在卡（zip 已解到 /data 缓存，但要按压缩包原本所在的卡放存档）

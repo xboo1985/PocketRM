@@ -41,11 +41,14 @@ for base in "$DATA/roms" /run/sd2/roms; do
     mkdir -p "$base/rpgss/_rtp/XP" "$base/rpgss/_rtp/VX" "$base/rpgss/_rtp/VXAce" 2>/dev/null || continue
     d="$base/rpgss"
     [ -f "$d/README.txt" ] || cat > "$d/README.txt" <<'EOF'
-把 RPG Maker XP / VX / VX Ace 的游戏文件夹（含 Game.ini / Game.rgss3a / Game.rgssad）
-放进本目录，或打包成 .zip 放进来。游戏会出现在主菜单的 RPG Maker 货架里，选中即运行。
+把 RPG Maker XP / VX / VX Ace 的游戏文件夹（含 Game.ini / Game.rgss3a / Game.rgssad / Game.exe）
+整个放进本目录，或打包成 .zip 放进来。游戏会出现在主菜单的 RPG Maker 货架里，选中即运行。
+文件夹游戏不用改名、不用压缩：PocketRM 会自动在旁边生成一个同名的 .rgssdir 占位文件
+（内容是该文件夹的相对路径），只要看到它就能在货架里看到游戏；删文件夹时把占位文件一起删掉即可。
 
-Put your RPG Maker XP/VX/VX Ace game folders (Game.ini / Game.rgss3a / Game.rgssad)
+Put your RPG Maker XP/VX/VX Ace game folders (Game.ini / Game.rgss3a / Game.rgssad / Game.exe)
 here, or drop a .zip pack. Games show up in the RPG Maker shelf on the main menu.
+Folder games need no renaming or zipping: a <name>.rgssdir pointer is created automatically.
 EOF
 done
 

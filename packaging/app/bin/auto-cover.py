@@ -308,6 +308,32 @@ def process(stem, path, root, force, dry):
     return "made"
 
 
+POINTER_EXT = ".rgssdir"
+
+
+def ensure_pointer(root, stem, path):
+    """文件夹游戏在 rpgss 根目录放一个 <名字>.rgssdir 占位文件。
+
+    货架（banana-ui）只列扩展名匹配 ext 的文件、不列文件夹；system 段的
+    ext 里已加 rgssdir，launch-game.sh 收到占位文件后读第一行（游戏文件夹
+    相对 rpgss 根的路径）切回真正的文件夹启动。文件夹本身不用改名/压缩。
+    已存在则不动——本函数是 changed 回调里跑的，写新文件会再触发一次重扫，
+    第二次运行看到文件已在就停。
+    """
+    if not os.path.isdir(path):
+        return False
+    ptr = os.path.join(root, stem + POINTER_EXT)
+    if os.path.exists(ptr):
+        return False
+    try:
+        rel = os.path.relpath(path, root).replace("\\", "/")
+        with open(ptr, "w", encoding="utf-8") as f:
+            f.write(rel + "\n")
+        return True
+    except OSError:
+        return False
+
+
 def main():
     args = sys.argv[1:]
     force = "--force" in args
@@ -319,6 +345,10 @@ def main():
     if not games:
         print("no games found in", ROOTS)
         return 0
+    if not dry:
+        for root, stem, path in games:
+            if ensure_pointer(root, stem, path):
+                print("pointer:", stem + POINTER_EXT)
     if not dry and not init_sdl():
         print("SDL2_ttf unavailable", file=sys.stderr)
         return 1

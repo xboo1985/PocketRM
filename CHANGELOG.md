@@ -2,6 +2,25 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.3] - 2026-12-25
+
+### 新功能：文件夹游戏直接上货架（`.rgssdir` 占位条目）
+
+真机确认：货架只列扩展名匹配 `ext` 的**文件**，不列文件夹。按以前「把游戏文件夹直接放进
+`roms/rpgss/`」的说明操作，游戏（如 `King of Light`、`光明王传说`，RPG Maker XP 原样文件夹）
+不会出现。
+
+- `[rpgss]` 的 `ext` 增加 `rgssdir`。`auto-cover.py`（同时是系统段 `changed` 回调）扫描时，
+  为每个游戏文件夹在 `roms/rpgss/` 根目录生成 `<文件夹名>.rgssdir` 占位文件，内容第一行是
+  该文件夹相对 `roms/rpgss/` 的路径（支持分类子目录）。文件夹改名/压缩都不用做，不占额外空间。
+- `launch-game.sh` 收到 `.rgssdir` 时读第一行，切回真正的文件夹走原有启动链路（版本识别、
+  RTP、mkxp.json、存档）。
+- 存档 / 数据 ID 保留中文：`光明王传说` 不再被清洗成 `______` 与其它中文游戏撞目录；
+  空格等符号换成 `_`（`King of Light` → `King_of_Light`）。
+- 安装目录的 `README.txt` 更新说明；删游戏时把同名 `.rgssdir` 一起删掉即可。
+- 沙箱验证：文件夹游戏自动生成占位 → 按占位启动识别为 RGSS1、配置写 `runtime/mkxp.json`、
+  存档落 `savestates/rpgss/King_of_Light` 与 `savestates/rpgss/光明王传说`。
+
 ## [0.2.2] - 2026-12-25
 
 ### 修复：真机从货架启动后 13 秒退出（引擎读不到配置）
