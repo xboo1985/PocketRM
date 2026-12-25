@@ -2,6 +2,20 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.6] - 2026-12-25
+
+### 修复：带 Game.rgss3a 档案的游戏散装脚本补丁不生效（Asanuma 闪退）
+
+- mkxp-z 的 FileSystem 挂载顺序是 patches → 游戏档案 → 游戏目录；游戏目录里同时有 `Game.rgss3a`
+  和散的 `Data/Scripts.rvdata2` 时，档案里的旧脚本会盖住散文件。Asanuma 的兼容补丁就是散文件形式，
+  于是仍加载了原版 `画面サイズ`（Ruby 3 下 `class << Graphics` 里的类变量直接报错退出）。
+- `launch-game.sh` 检测到「有档案 + 存在散 Data/Scripts.rvdata2」时，把 `$GAME_DIR` 放进
+  mkxp.json 的 `patches` 最前面（随后才是 `$SAVE/patches`），散文件覆盖档案同名文件、档案其余
+  文件照常读取；游戏自带 mkxp.json 的 `patches` 只能追加在后面。
+- 另外：Asanuma 的 `RGSS_SteamUserStatsLite`（Win32API 加载 steam_api.dll）在掌机上不存在 Steam，
+  已改为无操作桩（脚本 161），连同已有补丁一起写回 `Asanuma.zip` 的 `Data/Scripts.rvdata2`
+  （原压缩包备份在 `/data/roms/Asanuma.zip.orig-backup`）。
+
 ## [0.2.5] - 2026-12-25
 
 ### F + Start 强制退出

@@ -120,6 +120,23 @@ done
 RUN=$SAVE/run
 rm -rf "$RUN"; mkdir -p "$RUN" || die "无法创建运行目录"
 
+# ---- 补丁层路径 ----
+# mkxp-z 的 FileSystem 挂载顺序：patches → 游戏档案(.rgss3a/.rgss2a/.rgssad) → 游戏目录。
+# 如果游戏目录里同时有档案和散的 Data/Scripts.rvdata2（例如把兼容补丁以散文件放回），
+# 档案里的旧脚本会盖住散文件、补丁不生效（Asanuma 闪退即此原因）。
+# 这里在“有档案且存在散脚本”时把 $GAME_DIR 放到 patches 最前面：散的脚本覆盖档案同名文件，
+# 档案里的其余文件（其它 rvdata2、素材）照常从档案读取。
+PATCHES=("$SAVE/patches")
+for a in "$GAME_DIR/Game.rgss3a" "$GAME_DIR/Game.rgss2a" "$GAME_DIR/Game.rgssad"; do
+    if [ -f "$a" ] && [ -f "$GAME_DIR/Data/Scripts.rvdata2" ]; then
+        PATCHES=("$GAME_DIR" "${PATCHES[@]}")
+        break
+    fi
+done
+PATCH_JSON=""
+for p in "${PATCHES[@]}"; do PATCH_JSON="$PATCH_JSON\"$p\","; done
+PATCH_JSON=${PATCH_JSON%,}
+
 # ---- 生成运行配置（不写进游戏目录）----
 cat > "$RUN/mkxp.json" <<JSON
 {
@@ -127,7 +144,7 @@ cat > "$RUN/mkxp.json" <<JSON
   "rgssVersion": $VER,
   "dataPathOrg": "PocketRM",
   "dataPathApp": "$ID",
-  "patches": ["$SAVE/patches"],
+  "patches": [${PATCH_JSON}],
   "RTP": [${RTP_JSON%,}],
   "windowTitle": "PocketRM",
   "fullscreen": true,
@@ -157,7 +174,11 @@ try:
     ours=json.load(open(sys.argv[2]))
 except Exception:
     sys.exit(0)
+our_patches=ours.get("patches",[])
 ours.update(base)
+# 我们的补丁层（含覆盖档案的散文件层）始终排在最前，游戏自带 mkxp.json 只能追加
+bp=[p for p in base.get("patches",[]) if p not in our_patches]
+ours["patches"]=our_patches+bp
 ours["gameFolder"]=json.load(open(sys.argv[2]))["gameFolder"]
 json.dump(ours,open(sys.argv[2],"w"),ensure_ascii=False,indent=2)
 PY
