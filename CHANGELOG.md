@@ -2,6 +2,19 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.5] - 2026-12-25
+
+### F + Start 强制退出
+
+`launch-game.sh` 改为后台启动引擎，并调用系统自带的 `/usr/libexec/banana/gw-hotkeys <PID>`
+（Game&Watch 同款热键监听，反汇编确认其监听 `retrogame_joypad` 的 0x13c(F/guide)+0x13b(Start)
+并给进程发 SIGTERM）：
+- 按住 **F + Start** → 引擎被 SIGTERM 结束，回到货架；退出码 143 不写崩溃提示
+- 菜单关闭游戏（TERM 到启动脚本）时，脚本把 TERM 转给引擎（与 `run-gw` 同款做法）
+
+提示：游戏运行中不要用 unzip 直接覆盖 `launch-game.sh`（bash 按偏移续读旧文件会读错位），
+装机时先解到临时目录再 `mv` 替换。
+
 ## [0.2.4] - 2026-12-25
 
 ### 手柄按键重排：对齐 EasyRPG

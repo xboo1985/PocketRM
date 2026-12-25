@@ -199,11 +199,27 @@ cd "$RUN" || die "无法进入运行目录"
 # rgssVersion=0、gameFolder=""，找不到 Game.ini 后退成 RGSS1 立即退出。
 cp -f "$RUN/mkxp.json" "$APP/runtime/mkxp.json" || die "无法写入运行配置 $APP/runtime/mkxp.json"
 
-"$BIN" 2>&1 | tee "$SAVE/logs/session.log"
-RC=${PIPESTATUS[0]}
+# ---- 启动引擎（后台），并挂上 F + Start 强制退出 ----
+# 复用系统自带的 gw-hotkeys（Game&Watch 同款热键监听）：按住 F(guide/btn10) + Start
+# 给引擎 PID 发 SIGTERM。用法与 /usr/libexec/banana/run-gw 一致。
+# 菜单关闭游戏时会 TERM 本脚本，这里转给引擎（run-gw / run-retroarch 同款做法）。
+"$BIN" >"$SAVE/logs/session.log" 2>&1 &
+GPID=$!
+trap 'kill -TERM "$GPID" 2>/dev/null' TERM INT HUP
+HOTKEY=""
+if [ -x /usr/libexec/banana/gw-hotkeys ]; then
+    /usr/libexec/banana/gw-hotkeys "$GPID" >/dev/null 2>&1 &
+    HOTKEY=$!
+fi
+wait "$GPID"
+RC=$?
+while kill -0 "$GPID" 2>/dev/null; do
+    wait "$GPID"; W=$?; [ "$W" = 127 ] && break; RC=$W
+done
+[ -n "$HOTKEY" ] && kill "$HOTKEY" 2>/dev/null
 log "退出码 $RC"
-# 非重启退出：只有意外退出才写崩溃提示（137 是设计内的 SIGKILL 收尾）
-if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ]; then
+# 非重启退出：只有意外退出才写崩溃提示（137/143 是设计内的信号收尾：SIGKILL/SIGTERM，含 F+Start 强退）
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ] && [ "$RC" -ne 143 ]; then
     printf 'game_crash\nrc=%s\n' "$RC" > "$STATUS_FILE" 2>/dev/null
 fi
 exit "$RC"
