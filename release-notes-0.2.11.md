@@ -43,7 +43,8 @@ Extract to `<card>/roms/rpgss/_rtp/` so the layout is `_rtp/XP/{Graphics,Audio}`
 - Built from tag `v0.2.11` with `packaging/build-package.sh`; ZIP contains `apps/pocketrm/patches/001-ruby18-attrs.rb`, `apps/pocketrm/VERSION` = `0.2.11`.
 - `bash -n` passes on `launch-game.sh`; `sh -n` passes on `install.sh`, `uninstall.sh`, `store-remove.sh`, `launch.sh`.
 - RTP ZIPs unpack to `XP/…` (881 files), `VX/…` (440 files), `VXAce/…` (779 files) with `VXAce/Graphics/Titles1/Fountain.png` present; SHA256 above.
-- On device: `launcher.log` records `RTP: XP@/run/sd2/roms/rpgss/_rtp/VXAce…`-style paths from the real RTP install; *黑暗圣剑传说* (`blackan`) gets past script loading with both `000-win32-stub.rb` and `001-ruby18-attrs.rb` preloaded and stays in its game loop (previous runs died at `002:Game_Temp:58`).
+- RTP lookup logic: `launch-game.sh` adds every existing `{XP,VX,VXAce}` under both `_rtp` roots to `mkxp.json` `RTP` and logs them as `RTP: …`; the ZIP auto-unpack is skipped once `_rtp/.<ENG>.zip-stamp` matches the source ZIP.
+- On device: *黑暗圣剑传说* (`blackan`) with both `000-win32-stub.rb` and `001-ruby18-attrs.rb` preloaded gets past script loading into its game loop (previous runs died at `002:Game_Temp:58`).
 
 Manual install: `PocketRM-v0.2.11-BananaOS-aarch64.zip`. Checksums: `PocketRM-v0.2.11-SHA256SUMS.txt`.
 
@@ -94,6 +95,7 @@ KADOKAWA/Enterbrain 官方 RTP，原样重新打包：
 - 从 tag `v0.2.11` 用 `packaging/build-package.sh` 构建；ZIP 内含 `apps/pocketrm/patches/001-ruby18-attrs.rb`，`apps/pocketrm/VERSION` = `0.2.11`。
 - `launch-game.sh` 通过 `bash -n`；`install.sh`、`uninstall.sh`、`store-remove.sh`、`launch.sh` 通过 `sh -n`。
 - RTP ZIP 解出来分别是 `XP/…`（881 个文件）、`VX/…`（440 个）、`VXAce/…`（779 个），含 `VXAce/Graphics/Titles1/Fountain.png`；SHA256 见上表。
-- 实机：`launcher.log` 记录到来自真实 RTP 安装目录的 `RTP: …` 路径；《黑暗圣剑传说》（`blackan`）在 `000-win32-stub.rb` 与 `001-ruby18-attrs.rb` 两个前置补丁下越过脚本加载并持续运行在游戏循环内（此前在 `002:Game_Temp:58` 秒退）。
+- RTP 搜索逻辑：`launch-game.sh` 把两张卡 `_rtp` 下实际存在的 `{XP,VX,VXAce}` 全部写进 `mkxp.json` 的 `RTP`，并在 `launcher.log` 写一行 `RTP: …`；ZIP 自动展开在 `_rtp/.<ENG>.zip-stamp` 与源 ZIP 匹配后即跳过。
+- 实机：《黑暗圣剑传说》（`blackan`）在 `000-win32-stub.rb` 与 `001-ruby18-attrs.rb` 两个前置补丁下越过脚本加载并持续运行在游戏循环内（此前在 `002:Game_Temp:58` 秒退）。
 
 手动安装包：`PocketRM-v0.2.11-BananaOS-aarch64.zip`；校验和：`PocketRM-v0.2.11-SHA256SUMS.txt`。
