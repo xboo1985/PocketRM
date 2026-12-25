@@ -15,10 +15,10 @@
 
 > **Unofficial.** PocketRM is an unofficial app for BananaOS. It is not made, endorsed or supported by the BananaOS developers, and is not affiliated with them. Support and bug reports go to this project's own [issue tracker](https://github.com/xboo1985/PocketRM/issues), not to the BananaOS project.
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.8"><strong>v0.2.8 · Stable</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.8"><strong>v0.2.9 · Stable</strong></a> · BananaOS 0.8.1</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.8/PocketRM-v0.2.8-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.9/PocketRM-v0.2.9-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
 </p>
 
 ## What this is
@@ -43,7 +43,7 @@ PocketRM runs **RPG Maker XP / VX / VX Ace** games on the Anbernic RG DS Plus. T
 
 On **RG DS / RG DS Plus** (BananaOS 0.8.1):
 
-1. Download the [v0.2.8 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.8/PocketRM-v0.2.8-BananaOS-aarch64.zip).
+1. Download the [v0.2.9 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.9/PocketRM-v0.2.9-BananaOS-aarch64.zip).
 2. Extract it into the **`/data/store` folder** of the first card. The ZIP root holds `apps/` and `tiles/` directly — no `store/` wrapper and no `roms/ports/` entries.
 3. Open the **PocketRM** tile once — `launch.sh` registers the app on first start. You can also run `sh /data/store/apps/pocketrm/install.sh` manually.
 4. Put your own RPG Maker XP / VX / VX Ace game **folders** (with `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`) or `.zip` packs into `roms/rpgss/` on either card. The ZIP contains no commercial games.

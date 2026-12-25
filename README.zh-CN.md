@@ -15,10 +15,10 @@
 
 > **非官方声明。** PocketRM 是一款面向 BananaOS 的非官方应用，并非由 BananaOS 开发者制作、认可或支持，也不与其存在任何关联。支持与问题反馈请提交到本项目自己的 [issue 追踪器](https://github.com/xboo1985/PocketRM/issues)，而非 BananaOS 项目。
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.8"><strong>v0.2.8 · 正式版</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.8"><strong>v0.2.9 · 正式版</strong></a> · BananaOS 0.8.1</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.8/PocketRM-v0.2.8-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.9/PocketRM-v0.2.9-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
 </p>
 
 ## 这是什么
@@ -43,7 +43,7 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 
 在 **RG DS / RG DS Plus**（BananaOS 0.8.1）上：
 
-1. 下载 [v0.2.8 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.8/PocketRM-v0.2.8-BananaOS-aarch64.zip)；
+1. 下载 [v0.2.9 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.9/PocketRM-v0.2.9-BananaOS-aarch64.zip)；
 2. 解压到第一张卡的 **`/data/store` 目录**。ZIP 顶层直接是 `apps/` 和 `tiles/`，没有 `store/` 外层，也没有 `roms/ports/`；
 3. 打开 **PocketRM** 磁贴一次，`launch.sh` 会自动完成注册；也可手动运行 `sh /data/store/apps/pocketrm/install.sh`；
 4. 把你自己的 RPG Maker XP / VX / VX Ace 游戏**文件夹**（含 `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`）或 `.zip` 包放到任意一张卡的 `roms/rpgss/`。ZIP 不含任何商业游戏。

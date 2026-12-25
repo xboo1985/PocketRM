@@ -2,6 +2,17 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.9] - 2026-12-25
+
+### 商店卸载钩子
+
+- 新增 `packaging/app/store-remove.sh`（随包安装到 `apps/pocketrm/store-remove.sh`），
+  供 BananaOS 国区商店目录的 `package.pre_remove` 调用：卸载时移除 `systems.conf` 的
+  `[rpgss]` 段与主题图标映射，但不动应用目录本身，由商店随后清掉文件；
+  `roms/rpgss` 里的游戏、封面、存档和设置全部保留。
+- 商店目录（zjz1012/BananaLinux `china-edition`）的 `package.root` 指向 ZIP 内的
+  `apps/pocketrm`，`post_install` 为 `install.sh`，`pre_remove` 为 `store-remove.sh`。
+
 ## [0.2.8] - 2026-12-25
 
 ### 更换系统货架图标
