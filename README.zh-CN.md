@@ -40,9 +40,9 @@ v0.2 参考同作者 [easyrpg-banana](https://github.com/xboo1985/easyrpg-banana
 - 商店应用布局：`apps/pocketrm/` + `tiles/` 磁贴，解压到 `/data/store` 即可
 - 系统段注册：`[rpgss]` 段安全合并到 `systems.conf`，段外内容逐字节保留；卸载反向清理
 - 货架启动链路：`launch-game.sh %ROM%` 接收游戏路径，zip 解包到可写缓存，识别版本、生成 `mkxp.json`、落存档
-- 自动封面：后台为缺封面游戏生成 `media/box/<stem>.png`（SDL2_ttf 文字兜底卡片，无 pip 依赖）
+- 自动封面：后台为缺封面游戏从游戏包解出标题画面（`Graphics/Titles`，含加密档案内）缩放成 `media/box/<stem>.png`（无 pip 依赖）
 - 主题图标映射、幂等安装/卸载、两卡 RTP 目录与说明
-- 辅助脚本：系统段合并、zip 嵌套解包、主题图标、封面生成（纯 Python + ctypes，无第三方依赖）
+- 辅助脚本：系统段合并、zip 嵌套解包、主题图标、标题画面封面生成（纯 Python + ctypes，无第三方依赖）
 
 ### 待真机验证
 
@@ -135,7 +135,7 @@ PocketRM/
 │   ├── app/
 │   │   ├── launch.sh / launch-game.sh / install.sh / uninstall.sh
 │   │   ├── bin/merge-systems.py  # [rpgss] 段安全合并 / 移除
-│   │   ├── bin/auto-cover.py     # 缺封面游戏自动生成货架封面
+│   │   ├── bin/auto-cover.py     # 缺封面游戏从包内标题画面生成货架封面
 │   │   ├── bin/shelf-icon.py     # 主题图标映射安装 / 还原
 │   │   ├── bin/unpack-game.py    # zip 嵌套目录定位与平铺解包
 │   │   └── patches/              # 全局 Ruby 补丁

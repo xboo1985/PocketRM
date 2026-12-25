@@ -13,7 +13,7 @@
 | 启动链路 | 端口脚本 → 选游戏 → `pocketrm-run.sh <目录>` | 货架条目 → `run = launch-game.sh %ROM%` → 直接运行 |
 | 安装位置 | `roms/ports/PocketRM/` | `/data/store/apps/pocketrm/`（商店应用目录）+ `/data/store/tiles/` |
 | 卸载 | 无正式卸载脚本，手工删 | `uninstall.sh` 幂等反向注册，保留游戏与存档 |
-| 封面 | 仅端口磁贴一张图 | 每游戏一张 `media/box/<stem>.png`，缺封面由后台自动生成 |
+| 封面 | 仅端口磁贴一张图 | 每游戏一张 `media/box/<stem>.png`，缺封面由后台从游戏包解出标题画面缩放生成 |
 
 ## 2. 参考实现拆解（easyrpg-banana 的货架直出机制）
 
@@ -63,7 +63,9 @@ always = yes
 - 路径：`roms/<folder>/media/box/<游戏文件名去扩展名>.png`
 - banana-ui 按文件名 stem 匹配，先 png 后 jpg
 - `changed` 命令在游戏增删后后台补画缺的封面；`covers = own` 阻止服务器封面覆盖
-- 参考实现 `auto-cover.py`：纯标准库 + ctypes 调系统 SDL2_ttf，无 PIL/ImageMagick/pip 依赖
+- 参考实现 `auto-cover.py`：读 System 的 `@title1_name` / `@title_name`，从游戏目录/zip 或
+  `Game.rgss3a` 等加密档案里取 `Graphics/Titles*` 标题画面，缩放为 320×448 封面（同图模糊铺底）；
+  纯标准库 + ctypes 调系统 SDL2_image/SDL2，无 PIL/ImageMagick/pip 依赖；找不到标题图的游戏不生成封面
 
 ### 2.4 启动链路（launch-game.sh）
 
@@ -95,7 +97,7 @@ always = yes
 ├── uninstall.sh                            完整卸载（保留游戏/存档）
 ├── bin/
 │   ├── merge-systems.py                     [rpgss] 段安全合并 / 移除
-│   ├── auto-cover.py                        缺封面游戏自动生成 media/box/<stem>.png
+│   ├── auto-cover.py                        缺封面游戏从包内标题画面生成 media/box/<stem>.png
 │   ├── shelf-icon.py                        主题图标映射安装 / 还原
 │   └── unpack-game.py                       zip 嵌套目录定位与平铺解包
 ├── runtime/
@@ -112,7 +114,7 @@ always = yes
 roms/rpgss/                                 游戏目录（卡2 /run/sd2/roms/rpgss，内置 /data/roms/rpgss）
 ├── <游戏文件夹>/                            含 Game.ini / Game.rgss3a / Game.rgssad
 ├── <游戏>.zip                              打包游戏（python zipfile 解包到可写缓存）
-├── media/box/<游戏名>.png                   货架封面（auto-cover 生成）
+├── media/box/<游戏名>.png                   货架封面（auto-cover 从标题画面生成）
 ├── .pocketrm-cache/<md5>/                  zip 解包缓存（可写，存档落点）
 └── _rtp/{XP,VX,VXAce}/                      RTP 素材
 ```
@@ -191,7 +193,7 @@ covers = own
 已在掌机实测通过（2026-12-25）：
 
 - `install.sh` 注册 `[rpgss]`、写入 `ocean` 主题 `icons.rpgss`、清理旧 Ports 快捷方式、建两卡 RTP 目录
-- `auto-cover.py` 生成 `roms/rpgss/media/box/Asanuma.png`（320×448 文字兜底卡片）
+- `auto-cover.py` 生成 `roms/rpgss/media/box/Asanuma.png`（v0.2.7 起从 `Game.rgss3a` 内 `Graphics/Titles1/title.jpg` 解出缩放，320×448 标题封面）
 - `launch-game.sh`（桩 runtime）两条链路：文件夹游戏（RGSS3、存档 `savestates/rpgss/Asanuma/`、
   合并游戏自带 `mkxp.json`）与 zip 游戏（嵌套目录平铺解包到 `.pocketrm-cache/<md5 12位>/`）
 

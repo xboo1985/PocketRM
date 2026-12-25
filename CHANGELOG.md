@@ -2,6 +2,21 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.7] - 2026-12-25
+
+### 自动封面改为从游戏包内解出标题画面
+
+- 删除「缺封面时画深蓝渐变 + 游戏名文字占位卡」的做法（`SDL2_ttf` 文字渲染代码一并移除）。
+- `bin/auto-cover.py` 现在会读游戏 `Data/System.rvdata2`（XP 为 `Data/System.rxdata` / `System.rvdata`）
+  里的 `@title1_name` / `@title_name`，到 `Graphics/Titles1`（VX/VX Ace）或 `Graphics/Titles`（XP）
+  找标题图；标题图可以在游戏目录 / zip 的散装文件里，也可以在 `Game.rgss3a` / `Game.rgss2a` /
+  `Game.rgssad` 加密档案里（内置只读解析 + 解密）。有 `@title2_name`（`Titles2` 前景图）时按
+  同一比例叠在中央；XP 自定义标题画面（`Graphics/Pictures/Title-BG*.png`）作为兜底。
+- 封面输出仍是 320×448：标题画面等比缩放居中，上下空白用同一张图放大模糊压暗铺底；
+  用系统 `SDL2_image` 解码、`SDL2` 缩放，纯标准库 + ctypes，无 pip 依赖。
+- 找不到标题图的游戏不再生成封面（不写文字卡），其余逻辑（幂等跳过已有封面、`--force`、
+  `--dry-run`、`.rgssdir` 占位文件、`changed` 回调不写探测文件）保持不变。
+
 ## [0.2.6] - 2026-12-25
 
 ### 修复：带 Game.rgss3a 档案的游戏散装脚本补丁不生效（Asanuma 闪退）

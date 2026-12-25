@@ -48,7 +48,7 @@ in `systems.conf`; it no longer uses the Ports menu.
 
 - Whether the shelf lists game folders; how the system icon/name render under the active theme
 - After selecting a shelf entry, whether the engine acquires the DRM master and reaches a graphics window
-- Zip cache, save placement, RTP lookup; auto-cover fallback rendering
+- Zip cache, save placement, RTP lookup; auto-cover title-screen rendering
 
 ### Planned (not in this release)
 
@@ -135,7 +135,7 @@ PocketRM/
 │   ├── app/
 │   │   ├── launch.sh / launch-game.sh / install.sh / uninstall.sh
 │   │   ├── bin/merge-systems.py  # [rpgss] section merge / remove
-│   │   ├── bin/auto-cover.py     # Generate missing shelf covers
+│   │   ├── bin/auto-cover.py     # Extract title-screen covers for missing games
 │   │   ├── bin/shelf-icon.py     # Theme icon mapping install / restore
 │   │   ├── bin/unpack-game.py    # Locate and flatten nested zip contents
 │   │   └── patches/              # Global Ruby patches

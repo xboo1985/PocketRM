@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""自动封面生成器 — 为 rpgss 目录里缺封面的游戏生成货架文字封面。
+"""自动封面生成器 — 从游戏包内解出标题画面，缩放成货架封面。
 
 用法（在掌机上）：
     python3 auto-cover.py            # 扫描并生成缺的封面
@@ -10,20 +10,28 @@
 规则：
   * 封面路径 = <roms>/rpgss/media/box/<游戏文件名去扩展名>.png
     （banana-ui 的 box 规则：先 png 后 jpg，按文件名 stem 匹配）
-  * v0.2 为纯文字兜底卡片：深蓝渐变 + 居中游戏名 + 底部 PocketRM 标识。
-    RGSS 标题画面是引擎运行时渲染的，静态解包拿不到；后续版本可在游戏运行
-    时截屏作为封面。
+  * 缺封面时，从游戏包里取标题画面：
+      1. 读 Data/System.rvdata2（或 XP 的 System.rxdata / System.rvdata）里的
+         @title1_name / @title_name；
+      2. 到 Graphics/Titles1（VX/VX Ace）或 Graphics/Titles（XP）下找
+         <名字>.png/.jpg/...，标题图既可能在游戏目录/zip 的散装文件里，
+         也可能在 Game.rgss3a / Game.rgss2a / Game.rgssad 加密档案里；
+      3. XP 游戏若没有标准 Titles 图，退回 Graphics/Pictures/Title-BG*.png。
+  * 封面 320×448：标题画面等比缩放居中，上下空白用同一张图的模糊放大铺底；
+    有 @title2_name（Titles2 前景图）时按同一比例叠在中央。
+  * 找不到标题图的游戏不生成封面（不再画文字占位卡）。
   * 幂等：默认跳过已存在的封面；--force 才覆盖。
   * 只处理游戏文件夹（含 Game.ini / Game.rgss3a / Game.rgss2a / Game.rgssad）
     与 .zip 打包游戏，不碰 media、缓存等目录。
 
-实现说明：掌机无 PIL/ImageMagick，故用 ctypes 调系统 SDL2_ttf 渲染中文，
-像素合成后用标准库 zlib 手写 PNG。无任何 pip 依赖。
+实现说明：掌机无 PIL/ImageMagick，缩放/解码用 ctypes 调系统 SDL2_image +
+SDL2，像素合成后用标准库 zlib 手写 PNG。无任何 pip 依赖。
 """
 import os
 import sys
 import ctypes
 import struct
+import zipfile
 import zlib
 
 # ---------------- 路径与常量 ----------------
@@ -33,33 +41,16 @@ ROOTS = [
     if os.path.isdir(p)
 ] or ["/data/roms/rpgss"]
 
-FONT = "/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf"
-FONT_FALLBACKS = [
-    FONT,
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-]
-
 W, H = 320, 448
-NAME_Y = 250          # 游戏名起始基线附近
-LINE_H = 8
-BG_TOP = (12, 18, 38)
-BG_BOT = (28, 38, 66)
-BG_LOW = (18, 20, 28)
-LINE_C = (74, 128, 194)
-TEXT_C = (255, 255, 255)
-BADGE_C = (150, 180, 220)
-BADGE = "PocketRM · RPG Maker"
-
+EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
 MARKERS = ("game.ini", "game.rgss3a", "game.rgss2a", "game.rgssad")
+ARCHIVES = ("game.rgss3a", "game.rgss2a", "game.rgssad")
+SYSTEM_FILES = ("data/system.rvdata2", "data/system.rxdata",
+                "data/system.rvdata")
+SDL_PIXELFORMAT_RGBA8888 = 0x16462004
 
 # ---------------- SDL ctypes ----------------
 VP = ctypes.c_void_p
-
-
-class Color(ctypes.Structure):
-    _fields_ = [("r", ctypes.c_ubyte), ("g", ctypes.c_ubyte),
-                ("b", ctypes.c_ubyte), ("a", ctypes.c_ubyte)]
 
 
 class PixelFormat(ctypes.Structure):
@@ -75,48 +66,40 @@ class Surface(ctypes.Structure):
                 ("pixels", VP)]
 
 
-_sdl = _ttf = None
-_font = None
+_sdl = _img = None
 
 
 def init_sdl():
-    global _sdl, _ttf, _font
+    global _sdl, _img
     if _sdl is not None:
         return True
     try:
         _sdl = ctypes.CDLL("libSDL2-2.0.so.0")
-        _ttf = ctypes.CDLL("libSDL2_ttf-2.0.so.0")
+        _img = ctypes.CDLL("libSDL2_image-2.0.so.0")
     except OSError:
         _sdl = None
         return False
     _sdl.SDL_Init.argtypes = [ctypes.c_uint32]
-    _sdl.SDL_Init(0x00000020)  # VIDEO
-    # 未声明 argtypes 时 ctypes 默认按 c_int 传参，64 位指针会被截断 → 段错误
+    _sdl.SDL_Init(0)
     _sdl.SDL_ConvertSurfaceFormat.restype = VP
     _sdl.SDL_ConvertSurfaceFormat.argtypes = [VP, ctypes.c_uint32, ctypes.c_uint32]
     _sdl.SDL_FreeSurface.argtypes = [VP]
-    _ttf.TTF_Init()
-    _ttf.TTF_OpenFont.restype = VP
-    _ttf.TTF_OpenFont.argtypes = [ctypes.c_char_p, ctypes.c_int]
-    _ttf.TTF_RenderUTF8_Blended.restype = VP
-    _ttf.TTF_RenderUTF8_Blended.argtypes = [VP, ctypes.c_char_p, Color]
-    _ttf.TTF_SizeUTF8.restype = ctypes.c_int
-    _ttf.TTF_SizeUTF8.argtypes = [VP, ctypes.c_char_p,
-                                   ctypes.POINTER(ctypes.c_int),
-                                   ctypes.POINTER(ctypes.c_int)]
-    _ttf.TTF_CloseFont.argtypes = [VP]
-    for fp in FONT_FALLBACKS:
-        if os.path.isfile(fp):
-            _font = _ttf.TTF_OpenFont(fp.encode("utf-8"), 28)
-            if _font:
-                break
+    _sdl.SDL_RWFromConstMem.restype = VP
+    _sdl.SDL_RWFromConstMem.argtypes = [VP, ctypes.c_int]
+    _sdl.SDL_CreateRGBSurfaceWithFormat.restype = VP
+    _sdl.SDL_CreateRGBSurfaceWithFormat.argtypes = [
+        ctypes.c_uint32, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint32]
+    _sdl.SDL_UpperBlitScaled.restype = ctypes.c_int
+    _sdl.SDL_UpperBlitScaled.argtypes = [VP, VP, VP, VP]
+    _img.IMG_Load_RW.restype = VP
+    _img.IMG_Load_RW.argtypes = [VP, ctypes.c_int]
     return True
 
 
 def surface_rgba(surf):
     if not surf:
         return None
-    conv = _sdl.SDL_ConvertSurfaceFormat(surf, 0x16462004, 0)
+    conv = _sdl.SDL_ConvertSurfaceFormat(surf, SDL_PIXELFORMAT_RGBA8888, 0)
     target = conv or surf
     S = ctypes.cast(target, ctypes.POINTER(Surface)).contents
     w, h, pitch = S.w, S.h, S.pitch
@@ -136,86 +119,34 @@ def surface_rgba(surf):
     return w, h, out
 
 
-def render_text(text, size=28, color=TEXT_C, max_w=W - 32):
-    if not _font:
+def load_surface(data):
+    """把图片字节 JPEG/PNG/... 解码成 SDL Surface（RGBA8888）。"""
+    if not data:
         return None
-    data = text.encode("utf-8")
-    fp = next((p for p in FONT_FALLBACKS if os.path.isfile(p)), None)
-    if not fp:
+    buf = ctypes.create_string_buffer(bytes(data), len(data))
+    rw = _sdl.SDL_RWFromConstMem(ctypes.cast(buf, VP), len(data))
+    if not rw:
         return None
-    while size >= 14:
-        f = _ttf.TTF_OpenFont(fp.encode("utf-8"), size)
-        if not f:
-            size -= 2
-            continue
-        tw = ctypes.c_int()
-        th = ctypes.c_int()
-        _ttf.TTF_SizeUTF8(f, data, ctypes.byref(tw), ctypes.byref(th))
-        if tw.value <= max_w:
-            surf = _ttf.TTF_RenderUTF8_Blended(
-                f, data, Color(color[0], color[1], color[2], 255))
-            result = surface_rgba(surf)
-            if surf:
-                _sdl.SDL_FreeSurface(surf)
-            _ttf.TTF_CloseFont(f)
-            return result
-        _ttf.TTF_CloseFont(f)
-        size -= 2
-    return None
+    surf = _img.IMG_Load_RW(rw, 1)
+    if not surf:
+        return None
+    conv = _sdl.SDL_ConvertSurfaceFormat(surf, SDL_PIXELFORMAT_RGBA8888, 0)
+    _sdl.SDL_FreeSurface(surf)
+    return conv
 
 
-# ---------------- 图片合成 ----------------
-def lerp(a, b, t):
-    return int(a + (b - a) * t)
+def scale_surface(surf, tw, th):
+    tw = max(1, int(tw))
+    th = max(1, int(th))
+    dst = _sdl.SDL_CreateRGBSurfaceWithFormat(
+        0, tw, th, 32, SDL_PIXELFORMAT_RGBA8888)
+    if not dst:
+        return None
+    _sdl.SDL_UpperBlitScaled(surf, None, dst, None)
+    return dst
 
 
-def new_canvas():
-    buf = bytearray(W * H * 3)
-    mid = 300
-    for y in range(H):
-        if y < mid:
-            t = y / max(1, mid - 1)
-            r, g, b = (lerp(BG_TOP[i], BG_BOT[i], t) for i in range(3))
-        else:
-            r, g, b = BG_LOW
-        row = y * W * 3
-        for x in range(W):
-            buf[row + x * 3] = r
-            buf[row + x * 3 + 1] = g
-            buf[row + x * 3 + 2] = b
-    # 分隔线
-    for y in range(mid, mid + LINE_H):
-        row = y * W * 3
-        for x in range(W):
-            buf[row + x * 3] = LINE_C[0]
-            buf[row + x * 3 + 1] = LINE_C[1]
-            buf[row + x * 3 + 2] = LINE_C[2]
-    return buf
-
-
-def paste(buf, text_img, y0, x_center=True):
-    tw, th, data = text_img
-    x0 = (W - tw) // 2 if x_center else 16
-    for y in range(th):
-        dy = y0 + y
-        if dy >= H:
-            break
-        for x in range(tw):
-            dx = x0 + x
-            if dx >= W:
-                break
-            si = (y * tw + x) * 4
-            a = data[si + 3]
-            if a <= 8:
-                continue
-            di = (dy * W + dx) * 3
-            for c in range(3):
-                v = data[si + c]
-                if a < 255:
-                    v = int(buf[di + c] * (255 - a) / 255 + v * a / 255)
-                buf[di + c] = max(0, min(255, v))
-
-
+# ---------------- PNG 写出 ----------------
 def write_png(path, buf):
     raw = bytearray()
     for y in range(H):
@@ -231,6 +162,478 @@ def write_png(path, buf):
            chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
     with open(path, "wb") as f:
         f.write(png)
+
+
+# ---------------- 封面合成 ----------------
+def paste_rgba(dst, src, sw, sh, x0, y0):
+    """把 RGBA 图 src 以 alpha 混合贴到 RGB 画布 dst 的 (x0,y0)。"""
+    for y in range(sh):
+        dy = y0 + y
+        if dy < 0 or dy >= H:
+            continue
+        srow = y * sw * 4
+        drow = dy * W * 3
+        for x in range(sw):
+            dx = x0 + x
+            if dx < 0 or dx >= W:
+                continue
+            si = srow + x * 4
+            a = src[si + 3]
+            if a == 0:
+                continue
+            di = drow + dx * 3
+            if a == 255:
+                dst[di] = src[si]
+                dst[di + 1] = src[si + 1]
+                dst[di + 2] = src[si + 2]
+            else:
+                ia = 255 - a
+                dst[di] = (dst[di] * ia + src[si] * a) // 255
+                dst[di + 1] = (dst[di + 1] * ia + src[si + 1] * a) // 255
+                dst[di + 2] = (dst[di + 2] * ia + src[si + 2] * a) // 255
+
+
+def box_blur_rgb(buf, r=12, passes=2):
+    """对 w×h 的 RGB 缓冲做可分离盒式模糊（近似高斯），给封面背景铺底。"""
+    for _ in range(passes):
+        for horizontal in (True, False):
+            src = buf
+            dst = bytearray(len(src))
+            n = W if horizontal else H
+            lines = H if horizontal else W
+            stride = 3 if horizontal else W * 3
+            line_step = W * 3 if horizontal else 3
+            span = 2 * r + 1
+            for ln in range(lines):
+                base = ln * line_step
+                # 首像素窗口和（边界按最近像素延拓）
+                acc = [0, 0, 0]
+                for k in range(-r, r + 1):
+                    idx = min(max(k, 0), n - 1)
+                    p = base + idx * stride
+                    acc[0] += src[p]
+                    acc[1] += src[p + 1]
+                    acc[2] += src[p + 2]
+                for i in range(n):
+                    p = base + i * stride
+                    dst[p] = acc[0] // span
+                    dst[p + 1] = acc[1] // span
+                    dst[p + 2] = acc[2] // span
+                    out_idx = min(max(i - r, 0), n - 1)
+                    in_idx = min(max(i + r + 1, 0), n - 1)
+                    po = base + out_idx * stride
+                    pi = base + in_idx * stride
+                    acc[0] += src[pi] - src[po]
+                    acc[1] += src[pi + 1] - src[po + 1]
+                    acc[2] += src[pi + 2] - src[po + 2]
+            buf = dst
+    return buf
+
+
+def build_cover(main_surf, overlay_surf=None):
+    """标题画面 -> 320×448 RGB 封面画布。"""
+    S = ctypes.cast(main_surf, ctypes.POINTER(Surface)).contents
+    w, h = S.w, S.h
+
+    # 背景：缩到很小再放大当模糊底，按 cover 铺满并居中裁剪，再压暗。
+    tiny = scale_surface(main_surf, max(4, w // 64), max(3, h // 64))
+    if not tiny:
+        return None
+    s_cover = max(W / float(w), H / float(h))
+    cw = max(W, int(round(w * s_cover)))
+    ch = max(H, int(round(h * s_cover)))
+    bg_s = scale_surface(tiny, cw, ch)
+    _sdl.SDL_FreeSurface(tiny)
+    if not bg_s:
+        return None
+    bw, bh, bpx = surface_rgba(bg_s)
+    _sdl.SDL_FreeSurface(bg_s)
+    ox = (bw - W) // 2
+    oy = (bh - H) // 2
+    out = bytearray(W * H * 3)
+    for y in range(H):
+        sy = oy + y
+        for x in range(W):
+            sx = ox + x
+            si = (sy * bw + sx) * 4
+            di = (y * W + x) * 3
+            out[di] = bpx[si]
+            out[di + 1] = bpx[si + 1]
+            out[di + 2] = bpx[si + 2]
+    # 最近邻放大后大色块明显，做两遍盒式模糊再压暗当柔和底图。
+    out = box_blur_rgb(out, r=12, passes=2)
+    for i in range(0, len(out), 3):
+        out[i] = out[i] * 120 // 255
+        out[i + 1] = out[i + 1] * 120 // 255
+        out[i + 2] = out[i + 2] * 120 // 255
+
+    # 主体：等比 fit 到 320×448 居中。
+    s_fit = min(W / float(w), H / float(h))
+    tw = max(1, int(round(w * s_fit)))
+    th = max(1, int(round(h * s_fit)))
+    main_s = scale_surface(main_surf, tw, th)
+    if main_s:
+        mw, mh, mpx = surface_rgba(main_s)
+        _sdl.SDL_FreeSurface(main_s)
+        paste_rgba(out, mpx, mw, mh, (W - mw) // 2, (H - mh) // 2)
+
+    # 可选的前景标题图（VX Ace 的 Titles2）：按同一比例缩小后居中叠加。
+    if overlay_surf:
+        O = ctypes.cast(overlay_surf, ctypes.POINTER(Surface)).contents
+        ow = max(1, int(round(O.w * s_fit)))
+        oh = max(1, int(round(O.h * s_fit)))
+        ov_s = scale_surface(overlay_surf, ow, oh)
+        if ov_s:
+            ww, hh, opx = surface_rgba(ov_s)
+            _sdl.SDL_FreeSurface(ov_s)
+            paste_rgba(out, opx, ww, hh, (W - ww) // 2, (H - hh) // 2)
+    return out
+
+
+# ---------------- 游戏数据源（文件夹 / zip） ----------------
+class Source:
+    """统一读取文件夹或 zip 内的文件。key 为小写相对路径。"""
+
+    def __init__(self, path):
+        self.path = path
+        self.zip = None
+        self.files = {}
+        if zipfile.is_zipfile(path):
+            self.zip = zipfile.ZipFile(path)
+            for info in self.zip.infolist():
+                if info.is_dir():
+                    continue
+                name = info.filename.replace("\\", "/").lstrip("./")
+                self.files.setdefault(name.lower(), ("zip", info))
+        else:
+            for dp, dns, fns in os.walk(path):
+                for fn in fns:
+                    ab = os.path.join(dp, fn)
+                    rel = os.path.relpath(ab, path).replace("\\", "/")
+                    self.files.setdefault(rel.lower(), ("file", ab))
+
+    def close(self):
+        if self.zip:
+            self.zip.close()
+
+    def find(self, rel):
+        """按相对路径找文件；zip 里可能带一层顶层目录，用后缀匹配。"""
+        key = rel.lower().lstrip("./")
+        ref = self.files.get(key)
+        if ref:
+            return ref
+        suffix = "/" + key
+        best = None
+        best_len = None
+        for k, v in self.files.items():
+            if k.endswith(suffix):
+                if best is None or len(k) < best_len:
+                    best, best_len = v, len(k)
+        return best
+
+    def read(self, ref):
+        kind, obj = ref
+        if kind == "file":
+            with open(obj, "rb") as f:
+                return f.read()
+        with self.zip.open(obj) as f:
+            return f.read()
+
+    def open_ref(self, ref):
+        kind, obj = ref
+        if kind == "file":
+            return open(obj, "rb")
+        return self.zip.open(obj)
+
+    def keys(self):
+        return list(self.files.keys())
+
+
+def find_suffix(keys, rel):
+    key = rel.lower().lstrip("./")
+    if key in keys:
+        return key
+    suffix = "/" + key
+    best = None
+    for k in keys:
+        if k.endswith(suffix) and (best is None or len(k) < len(best)):
+            best = k
+    return best
+
+
+# ---------------- RGSSAD 加密档案只读解析 ----------------
+def _u32(b):
+    return struct.unpack("<I", b)[0]
+
+
+class RGSSArchive:
+    """支持 rgss3a（v3）与 rgssad/rgss2a（v1/v2）的只读索引 + 解密。"""
+
+    def __init__(self, stream):
+        self.f = stream
+        self.f.seek(0)
+        magic = self.f.read(8)
+        if len(magic) < 8 or magic[:6] != b"RGSSAD":
+            raise ValueError("not RGSSAD")
+        ver = magic[7]
+        self.version = ver
+        self.entries = {}
+        if ver == 3:
+            self._index_v3()
+        elif ver in (1, 2):
+            self._index_v12()
+        else:
+            raise ValueError("unsupported RGSSAD version %d" % ver)
+
+    def _index_v3(self):
+        f = self.f
+        raw = f.read(4)
+        if len(raw) < 4:
+            return
+        key = (_u32(raw) * 9 + 3) & 0xFFFFFFFF
+        while True:
+            b = f.read(16)
+            if len(b) < 16:
+                break
+            off, size, sub, nlen = [x ^ key for x in struct.unpack("<IIII", b)]
+            if off == 0:
+                break
+            nb = f.read(nlen)
+            out = bytearray()
+            for i in range(0, len(nb), 4):
+                w = nb[i:i + 4]
+                val = _u32(w.ljust(4, b"\x00")) ^ key
+                out.extend(struct.pack("<I", val)[:len(w)])
+            name = out.decode("utf-8", "replace").replace("\\", "/")
+            self.entries[name.lower()] = (name, off, size, sub)
+
+    def _index_v12(self):
+        f = self.f
+        key = 0xDEADCAFE
+        while True:
+            b = f.read(4)
+            if len(b) < 4:
+                break
+            nlen = _u32(b) ^ key
+            key = (key * 7 + 3) & 0xFFFFFFFF
+            if nlen <= 0 or nlen > 4096:
+                break
+            nb = f.read(nlen)
+            out = bytearray()
+            for byte in nb:
+                out.append(byte ^ (key & 0xFF))
+                key = (key * 7 + 3) & 0xFFFFFFFF
+            name = out.decode("utf-8", "replace").replace("\\", "/")
+            b = f.read(4)
+            if len(b) < 4:
+                break
+            size = _u32(b) ^ key
+            key = (key * 7 + 3) & 0xFFFFFFFF
+            sub = key
+            pos = f.tell()
+            self.entries[name.lower()] = (name, pos, size, sub)
+            f.seek(size, os.SEEK_CUR)
+
+    def read(self, key):
+        name, off, size, sub = self.entries[key]
+        f = self.f
+        f.seek(off)
+        data = f.read(size)
+        if len(data) < size:
+            raise IOError("truncated archive entry %s" % name)
+        out = bytearray(len(data))
+        k = sub
+        for i in range(0, len(data), 4):
+            chunk = data[i:i + 4]
+            val = _u32(chunk.ljust(4, b"\x00")) ^ k
+            out[i:i + len(chunk)] = struct.pack("<I", val)[:len(chunk)]
+            k = (k * 7 + 3) & 0xFFFFFFFF
+        return bytes(out)
+
+
+# ---------------- 读取 System 里的标题图名 ----------------
+def _rlong(b, i):
+    c = b[i]
+    i += 1
+    if c == 0:
+        return 0, i
+    if c > 4 and c < 128:
+        return c - 5, i
+    if c > 127:
+        c -= 256
+    if c > 4:
+        return c - 5, i
+    if c < -4:
+        return c + 5, i
+    if c > 0:
+        return int.from_bytes(b[i:i + c], "little"), i + c
+    n = -c
+    return int.from_bytes(b[i:i + n], "little", signed=True), i + n
+
+
+def _string_after(b, pos):
+    if pos < len(b) and b[pos:pos + 1] == b"I":
+        pos += 1
+    if pos >= len(b) or b[pos:pos + 1] != b'"':
+        return None
+    pos += 1
+    n, pos = _rlong(b, pos)
+    if 0 <= n <= 1024 and pos + n <= len(b):
+        return b[pos:pos + n].decode("utf-8", "replace")
+    return None
+
+
+def parse_title_names(system_data):
+    """从 System.rvdata2 / System.rxdata 里读 title1 / title2 / title_name。"""
+    res = {}
+    for key, field in ((b"@title1_name", "title1"),
+                       (b"@title_name", "xp"),
+                       (b"@title2_name", "title2")):
+        idx = system_data.find(key)
+        if idx < 0:
+            continue
+        val = _string_after(system_data, idx + len(key))
+        if val:
+            res[field] = val
+    return res
+
+
+# ---------------- 定位并提取标题画面 ----------------
+def load_system_data(src, archive):
+    for rel in SYSTEM_FILES:
+        ref = src.find(rel)
+        if ref:
+            return src.read(ref)
+    if archive:
+        keys = list(archive.entries.keys())
+        for rel in SYSTEM_FILES:
+            k = find_suffix(keys, rel)
+            if k:
+                return archive.read(k)
+    return None
+
+
+def extract_image(src, archive, rel_no_ext):
+    """在散装文件或加密档案里找 <rel_no_ext>.<ext>，返回字节或 None。"""
+    for ext in EXTS:
+        rel = rel_no_ext + ext
+        ref = src.find(rel)
+        if ref:
+            return src.read(ref)
+        if archive:
+            k = find_suffix(list(archive.entries.keys()), rel)
+            if k:
+                return archive.read(k)
+    return None
+
+
+def extract_by_name(src, archive, folder, name):
+    if not name:
+        return None
+    name = name.replace("\\", "/")
+    if "/" in name:
+        bases = [name]
+    else:
+        bases = [folder.rstrip("/") + "/" + name]
+        stem, ext = os.path.splitext(name)
+        if ext:
+            bases.append(folder.rstrip("/") + "/" + stem)
+    for base in bases:
+        data = extract_image(src, archive, base)
+        if data:
+            return data
+    return None
+
+
+def pick_title_images(src, archive, tnames):
+    """返回 (main_bytes, overlay_bytes|None)。"""
+    main = None
+    overlay = None
+    if tnames.get("title1"):
+        main = extract_by_name(src, archive, "Graphics/Titles1", tnames["title1"])
+    if not main and tnames.get("xp"):
+        main = extract_by_name(src, archive, "Graphics/Titles", tnames["xp"])
+        if not main:
+            main = extract_by_name(src, archive, "Graphics/Titles1", tnames["xp"])
+    if tnames.get("title2"):
+        overlay = extract_by_name(src, archive, "Graphics/Titles2", tnames["title2"])
+
+    if not main:
+        # 兜底 1：Graphics/Titles1 或 Graphics/Titles 下任意一张图
+        img_re = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+        cands = []
+        for k in src.keys():
+            if (k.startswith("graphics/titles1/") or k.startswith("graphics/titles/")) \
+                    and k.endswith(img_re):
+                cands.append(k)
+        if archive:
+            for k in archive.entries:
+                if (k.startswith("graphics/titles1/") or k.startswith("graphics/titles/")) \
+                        and k.endswith(img_re):
+                    cands.append("\x00" + k)
+        if cands:
+            cands.sort()
+            c = cands[0]
+            if c.startswith("\x00"):
+                main = archive.read(c[1:])
+            else:
+                main = src.read(src.files[c])
+
+    if not main:
+        # 兜底 2：XP 自定义标题画面（Graphics/Pictures/Title-BG*.png 等）
+        picks = []
+        for k in src.keys():
+            if k.startswith("graphics/pictures/") and "title" in k \
+                    and k.endswith((".png", ".jpg", ".jpeg", ".bmp")):
+                score = 0 if "bg" in os.path.basename(k).lower() else 1
+                picks.append((score, k))
+        if archive:
+            for k in archive.entries:
+                if k.startswith("graphics/pictures/") and "title" in k \
+                        and k.endswith((".png", ".jpg", ".jpeg", ".bmp")):
+                    score = 0 if "bg" in os.path.basename(k).lower() else 1
+                    picks.append((score, "\x00" + k))
+        if picks:
+            picks.sort()
+            c = picks[0][1]
+            if c.startswith("\x00"):
+                main = archive.read(c[1:])
+            else:
+                main = src.read(src.files[c])
+    return main, overlay
+
+
+def find_title(source_path):
+    """打开游戏（文件夹或 zip），返回 (main_bytes, overlay_bytes|None)。"""
+    src = Source(source_path)
+    arc_file = None
+    archive = None
+    try:
+        arc_rel = None
+        for rel in ARCHIVES:
+            if src.find(rel):
+                arc_rel = rel
+                break
+        if arc_rel:
+            ref = src.find(arc_rel)
+            try:
+                arc_file = src.open_ref(ref)
+                archive = RGSSArchive(arc_file)
+            except Exception:
+                if arc_file:
+                    arc_file.close()
+                arc_file = None
+                archive = None
+        sysdata = load_system_data(src, archive)
+        tnames = parse_title_names(sysdata) if sysdata else {}
+        return pick_title_images(src, archive, tnames)
+    finally:
+        if arc_file:
+            try:
+                arc_file.close()
+            except Exception:
+                pass
+        src.close()
 
 
 # ---------------- 游戏发现 ----------------
@@ -293,13 +696,21 @@ def process(stem, path, root, force, dry):
         return "skip"
     if dry:
         return "would"
-    buf = new_canvas()
-    name = render_text(stem)
-    if name:
-        paste(buf, name, NAME_Y)
-    badge = render_text(BADGE, size=16, color=BADGE_C)
-    if badge:
-        paste(buf, badge, H - 40)
+    main_b, overlay_b = find_title(path)
+    if not main_b:
+        return "none"
+    main_surf = load_surface(main_b)
+    if not main_surf:
+        return "fail"
+    overlay_surf = load_surface(overlay_b) if overlay_b else None
+    try:
+        buf = build_cover(main_surf, overlay_surf)
+    finally:
+        _sdl.SDL_FreeSurface(main_surf)
+        if overlay_surf:
+            _sdl.SDL_FreeSurface(overlay_surf)
+    if not buf:
+        return "fail"
     try:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         write_png(dst, buf)
@@ -350,10 +761,10 @@ def main():
             if ensure_pointer(root, stem, path):
                 print("pointer:", stem + POINTER_EXT)
     if not dry and not init_sdl():
-        print("SDL2_ttf unavailable", file=sys.stderr)
+        print("SDL2_image unavailable", file=sys.stderr)
         return 1
 
-    made = skipped = would = failed = 0
+    made = skipped = would = failed = notitle = 0
     for root, stem, path in sorted(games, key=lambda g: g[1]):
         try:
             r = process(stem, path, root, force, dry)
@@ -366,10 +777,17 @@ def main():
             print("made:", stem + ".png")
         elif r == "skip":
             skipped += 1
+        elif r == "none":
+            notitle += 1
+            print("no-title:", stem)
+        elif r == "fail":
+            failed += 1
+            print("FAIL", stem, "title image decode failed", file=sys.stderr)
         else:
             would += 1
             print("would:", stem + ".png")
-    print("done: made=%d skipped=%d would=%d failed=%d" % (made, skipped, would, failed))
+    print("done: made=%d skipped=%d no-title=%d would=%d failed=%d" %
+          (made, skipped, notitle, would, failed))
     return 0
 
 
