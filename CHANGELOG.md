@@ -2,6 +2,29 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.4] - 2026-12-25
+
+### 手柄按键重排：对齐 EasyRPG
+
+真机实测 `retrogame_joypad` 走的是系统 SDL 内置库的映射（`a:b0,b:b1,x:b2,y:b3`），
+而 mkxp-z 按 SDL 逻辑键转换（SDL A→RGSS C 确定、B→RGSS B 取消、X→RGSS A 冲刺、Y→RGSS X），
+结果物理键是反的：A(右)=取消、B(下)=确定、X(上)=冲刺、Y(左)=X 键。
+
+`launch-game.sh` 现在在启动引擎前导出 `SDL_GAMECONTROLLERCONFIG`（覆盖本机 GUID 和
+`run-gw`/`run-pokedaisy` 的同型号 GUID；mkxp-z 内置 gamecontrollerdb 不含该手柄，不会覆盖），
+布局与同机 EasyRPG 一致：
+
+| 物理键 | 作用 |
+| --- | --- |
+| A（右） | 确定 |
+| B（下） | 取消 / 打开菜单 |
+| Y（左） | 冲刺（Shift） |
+| X（上） | 附加键（RGSS X） |
+| 十字键 | 方向 |
+| L / R | 翻页 |
+
+注：mkxp-z 不绑定 Start/Select，EasyRPG 里 Start=确定 这类行为暂无法直接映射。
+
 ## [0.2.3] - 2026-12-25
 
 ### 新功能：文件夹游戏直接上货架（`.rgssdir` 占位条目）

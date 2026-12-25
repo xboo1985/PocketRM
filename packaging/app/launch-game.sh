@@ -172,6 +172,17 @@ export XDG_DATA_HOME="$SAVE/data"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run}
 export SDL_KMSDRM_FIRST=${SDL_KMSDRM_FIRST:-${BANANA_TOP:-DSI-2}}
 export SDL_TOUCH_MOUSE_EVENTS=0
+
+# ---- 手柄映射：对齐 EasyRPG（RetroArch）在 RG DS Plus 上的布局 ----
+# 物理 A(右)=确定  B(下)=取消/菜单  Y(左)=冲刺(Shift)  X(上)=附加键  L/R=翻页  十字键=方向
+# 系统 SDL 自带的 retrogame_joypad 映射是 a:b0(物理B)/b:b1(物理A)，与键帽相反：
+# 实测会导致 物理B=确定、物理A=取消。mkxp-z 按 SDL 逻辑键映射（A→RGSS C 确定、
+# B→RGSS B 取消、X→RGSS A 冲刺、Y→RGSS X），所以这里用 SDL_GAMECONTROLLERCONFIG
+# 把逻辑 A/B/X/Y 对到物理 b1/b0/b3/b2（Y 给冲刺、X 给附加键，与 EasyRPG 一致）。
+# mkxp-z 内置的 gamecontrollerdb 不含 retrogame_joypad，环境变量的映射不会被覆盖。
+# 两个 GUID 都写上：本机实测值，以及 BananaOS run-gw/run-pokedaisy 用的同型号值。
+export SDL_GAMECONTROLLERCONFIG="19009b4d4b4800000111000000010000,retrogame_joypad,a:b1,b:b0,x:b3,y:b2,back:b8,guide:b10,start:b9,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,rightstick:b12,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,
+190000004b4800000111000000010000,RetroGame Joypad,a:b1,b:b0,x:b3,y:b2,back:b8,guide:b10,start:b9,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,rightstick:b12,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
 export SDL_AUDIODRIVER=alsa
 export SDL_OPENGL_ES_DRIVER=1
 export LD_LIBRARY_PATH="$APP/runtime/lib:${LD_LIBRARY_PATH:-}"
