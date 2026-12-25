@@ -2,6 +2,15 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.8] - 2026-12-25
+
+### 更换系统货架图标
+
+- `porting/images/PocketRM.png` 换成新的 640×480 像素海报图标（PocketRM 字标 + 红宝石与剑 +
+  白色对话框 + 披风小骑士）。
+- `build-package.sh` 照旧把这张图同步到 `assets/icon.png`（系统货架主题 `icons.rpgss` 指向它）、
+  `images/icon.png`（商店目录卡片图）以及 `tiles/media/box|label/PocketRM.png`（商店磁贴）。
+
 ## [0.2.7] - 2026-12-25
 
 ### 自动封面改为从游戏包内解出标题画面
