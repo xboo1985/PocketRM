@@ -2,6 +2,17 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2026-12-25
+
+### 修复：`changed = auto-cover.py` 触发菜单无限重扫
+
+- `auto-cover.py` 之前每次运行都在 `roms/rpgss/media/box/` 写一个 `.write-test` 探测可写性。
+  该脚本同时是系统段的 `changed` 回调，而菜单监视整个系统目录：写入 → `games folder changed`
+  → 菜单重扫 → 再调 `changed` → 再写 `.write-test`，`banana-ui.log` 里形成每秒数次的死循环，
+  货架还会被反复重建。
+- 改为**不写任何探测文件**：只在确实要生成 PNG 时直接写目标文件，失败（卡片只读）再回落
+  `/data/roms/rpgss/media/box/`。已有封面时直接跳过，一次扫描后循环自然停止。
+
 ## [0.2.0] - 2026-12-25
 
 ### 形态调整：Ports 端口 → 原生系统货架

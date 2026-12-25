@@ -271,19 +271,20 @@ def find_games(root):
 
 
 def cover_dst(root, stem):
-    """封面落点：优先同卡 media/box；同卡不可写时回落到 /data。"""
-    box = os.path.join(root, "media", "box")
-    try:
-        os.makedirs(box, exist_ok=True)
-        test = os.path.join(box, ".write-test")
-        with open(test, "w") as f:
-            f.write("x")
-        os.remove(test)
-        return os.path.join(box, stem + ".png")
-    except OSError:
-        box = "/data/roms/rpgss/media/box"
-        os.makedirs(box, exist_ok=True)
-        return os.path.join(box, stem + ".png")
+    """封面落点：优先同卡 media/box；同卡不可写时回落到 /data。
+
+    注意：本脚本同时被菜单当作 changed = 回调（新增游戏后自动补封面），
+    菜单会监视整个系统目录（含 media/box）。所以这里绝不能在目录里写
+    探测文件——写一次就触发一次「games folder changed」，菜单重新扫描
+    又调 changed，形成死循环。可写性只在真正要写 PNG 时用 try 判断。
+    """
+    return os.path.join(root, "media", "box", stem + ".png")
+
+
+def fallback_dst(stem):
+    box = "/data/roms/rpgss/media/box"
+    os.makedirs(box, exist_ok=True)
+    return os.path.join(box, stem + ".png")
 
 
 def process(stem, path, root, force, dry):
@@ -299,7 +300,11 @@ def process(stem, path, root, force, dry):
     badge = render_text(BADGE, size=16, color=BADGE_C)
     if badge:
         paste(buf, badge, H - 40)
-    write_png(dst, buf)
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        write_png(dst, buf)
+    except OSError:
+        write_png(fallback_dst(stem), buf)
     return "made"
 
 
