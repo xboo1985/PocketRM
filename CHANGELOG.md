@@ -2,6 +2,47 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.0] - 2026-12-25
+
+### 形态调整：Ports 端口 → 原生系统货架
+
+参考同作者 [easyrpg-banana](https://github.com/xboo1985/easyrpg-banana) 的商店应用形态，
+把 PocketRM 从「Ports 单入口 + 脚本内选游戏」改造为 BananaOS 原生货架直出：
+
+- **商店应用布局**：`/data/store/apps/pocketrm/`（运行时、启动/安装/卸载脚本、bin 辅助工具、补丁）
+  + `/data/store/tiles/PocketRM.sh` 磁贴与磁贴封面；不再在 `roms/ports/` 放置快捷方式。
+- **系统注册**：`/data/banana/systems.conf` 新增 `[rpgss]` 段（name/maker/folder/ext/run/perf/
+  always/display/changed/covers），游戏直接出现在主菜单「RPG Maker」行，选中即运行。
+- **货架入口链路**：`launch-game.sh %ROM%` 接收货架传入的游戏路径；zip 解包到可写缓存，
+  识别 RGSS 版本，生成 `mkxp.json`，落到跟随游戏所在卡的存档目录后启动引擎。
+- **自动封面**：`bin/auto-cover.py` 在进菜单、游戏增删后后台为缺封面游戏生成
+  `roms/rpgss/media/box/<stem>.png`（纯 SDL2_ttf 文字兜底卡片，无 pip 依赖）。
+- **幂等安装/卸载**：`install.sh` 备份并合并系统段、注册主题图标、创建 RTP 目录；
+  `uninstall.sh` 反向清理并保留游戏、封面、缓存与存档。
+- **辅助脚本**：`merge-systems.py`（系统段安全合并/移除）、`shelf-icon.py`（主题图标映射与还原）、
+  `unpack-game.py`（zip 嵌套目录定位与平铺解包）。
+
+### 与 v0.1.1 的关系
+
+- 引擎二进制与私有库不变，直接复用 v0.1.1 构建产物；适配层代码迁移到 `packaging/`。
+- 旧 `porting/` Ports 文件保留为历史参考，不再随 v0.2 包发布；安装时清理 v0.1.1 遗留端口快捷方式。
+
+### 掌机验证记录（RG DS Plus / BananaOS 0.8.1）
+
+已在掌机完成注册层与启动前链路的实测：
+
+- `install.sh` 幂等写入 `[rpgss]` 段、合并到 `/run/banana/systems.conf`，`ocean` 主题写入
+  `icons.rpgss`；v0.1.1 遗留的 `roms/ports/PocketRM.sh` 已清理；两卡 `_rtp/{XP,VX,VXAce}` 已创建。
+- `auto-cover.py` 在真机生成 `roms/rpgss/media/box/Asanuma.png`（320×448 文字卡片）。
+  过程中修掉三处 bug：`TTF_SizeUTF8` / `TTF_RenderUTF8_Blended` / `SDL_ConvertSurfaceFormat`
+  未声明指针参数类型（64 位下被截断成 `c_int` → 段错误）；`write_png` 行切片写错
+  （`(y+1)*3` → `(y+1)*W*3`，PNG 只剩 74 字节）。
+- `launch-game.sh` 用桩 runtime 走通两条链路（不直启引擎，遵守 DRM master 红线）：
+  文件夹游戏识别为 RGSS3、存档落到 `savestates/rpgss/Asanuma/`、游戏自带 `mkxp.json` 合并生效；
+  zip 游戏按最浅标志文件平铺解包到 `.pocketrm-cache/<md5 12位>/`，缓存目录就绪后启动。
+  修掉存档目录名尾随下划线（`basename` 带换行被 `tr -c` 替换）与 zip 游戏存档落点未跟随源卡两处。
+- 待真机人工确认（必须从菜单进入）：货架是否列出游戏、选中后引擎拿 DRM master 出画面。
+
 ## [0.1.1] - 2026-12-25
 
 ### 适配目标

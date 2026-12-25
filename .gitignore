@@ -12,8 +12,10 @@ compile_commands.json
 
 # ---- 随包发布的运行时二进制（Release 附件另发）----
 porting/runtime/
+packaging/app/runtime/
 
 # ---- 发布压缩包 / 校验文件 ----
+dist/
 *.zip
 *.tar.gz
 *.sha256
@@ -24,3 +26,5 @@ Thumbs.db
 *.swp
 .idea/
 .vscode/
+__pycache__/
+*.pyc

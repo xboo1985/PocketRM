@@ -1,0 +1,13 @@
+# 所有文本文件统一 LF 行尾：BusyBox 不认 CRLF（set: -\r: invalid option）
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.py   text eol=lf
+*.json text eol=lf
+*.md   text eol=lf
+*.txt  text eol=lf
+
+# 二进制与图片不做转换
+*.so   binary
+*.so.* binary
+*.png  binary

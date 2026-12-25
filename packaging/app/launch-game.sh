@@ -1,0 +1,165 @@
+#!/bin/bash
+# PocketRM 货架入口：launch-game.sh <游戏路径>
+# 由系统货架 [rpgss] 段的 run= 调用，%ROM% 为带引号的游戏文件夹/zip 路径。
+set -u
+
+DATA=${DATA:-/data}
+APP=$DATA/store/apps/pocketrm
+BIN=$APP/runtime/mkxp-z
+GAME="${1:-}"
+ORIG_GAME=$GAME
+STATUS_FILE=$DATA/roms/rpgss/.pocketrm-exit.status
+
+log()  { echo "[PocketRM] $*"; }
+die()  { echo "[PocketRM][ERROR] $*" >&2; exit 1; }
+
+[ -n "$GAME" ] || die "未收到游戏路径"
+[ -e "$GAME" ] || die "找不到游戏: $GAME"
+
+# 后台补封面（幂等、锁目录、timeout、丢弃输出，不阻塞游戏启动）。
+if [ -f "$APP/bin/auto-cover.py" ] && mkdir /tmp/pocketrm-autocover.lock 2>/dev/null; then
+    setsid sh -c 'timeout 90 python3 /data/store/apps/pocketrm/bin/auto-cover.py >/dev/null 2>&1; rmdir /tmp/pocketrm-autocover.lock 2>/dev/null' >/dev/null 2>&1 &
+fi
+
+# ---- 归档解包到可写缓存（zip；7z 掌机无解压工具，v0.2 不支持）----
+CACHE_ROOT=$DATA/roms/rpgss/.pocketrm-cache
+case "$GAME" in
+    *.zip|*.ZIP)
+        KEY=$(printf '%s' "$GAME" | md5sum | cut -c1-12)
+        CACHE=$CACHE_ROOT/$KEY
+        STAMPF=$CACHE/.source-stamp
+        STAMP=$(stat -c '%Y-%s' "$GAME" 2>/dev/null)
+        if [ ! -f "$STAMPF" ] || [ "$(cat "$STAMPF" 2>/dev/null)" != "$STAMP" ]; then
+            mkdir -p "$CACHE_ROOT" || die "无法创建缓存目录"
+            if ! python3 "$APP/bin/unpack-game.py" "$GAME" "$CACHE"; then
+                die "zip 解包失败: $GAME"
+            fi
+            printf '%s' "$STAMP" > "$STAMPF" 2>/dev/null
+        fi
+        GAME=$CACHE
+        ;;
+esac
+
+# 若传入的是 loose 标志文件，回到其父目录作为游戏目录
+if [ -f "$GAME" ]; then GAME_DIR=$(dirname "$GAME"); else GAME_DIR=$GAME; fi
+[ -d "$GAME_DIR" ] || GAME_DIR=$(dirname "$GAME_DIR")
+
+# 标志文件校验（Linux 区分大小写，大小写两种都认）
+MARK=0
+for m in Game.ini game.ini Game.rgss3a game.rgss3a Game.rgss2a game.rgss2a Game.rgssad game.rgssad; do
+    [ -f "$GAME_DIR/$m" ] && MARK=1
+done
+[ "$MARK" = 1 ] || die "不是有效的 RGSS 游戏目录: $GAME_DIR"
+
+GAME_DIR=$(cd "$GAME_DIR" && pwd)
+# basename 带的换行要先剥掉，否则 tr -c 会把换行也替成下划线（存档目录名多一个 _）
+ID=$(basename "$GAME_DIR" | tr -d '\n' | tr -c 'A-Za-z0-9._-' '_')
+[ -n "$ID" ] || ID=pocketrm-game
+
+# 存档根跟随游戏所在卡（zip 已解到 /data 缓存，但要按压缩包原本所在的卡放存档）
+case "$ORIG_GAME" in
+    /run/sd2/*) SAVE_ROOT=/run/sd2/roms/savestates/rpgss ;;
+    *)          SAVE_ROOT=$DATA/roms/savestates/rpgss ;;
+esac
+[ -d "$(dirname "$SAVE_ROOT")" ] || SAVE_ROOT=$DATA/roms/savestates/rpgss
+SAVE=$SAVE_ROOT/$ID
+mkdir -p "$SAVE"/{data,patches,logs} || die "无法创建存档目录: $SAVE"
+
+# 全局补丁层（随包携带的 Ruby 补丁）
+if [ -d "$APP/patches" ]; then
+    cp -f "$APP"/patches/*.rb "$SAVE/patches/" 2>/dev/null || true
+fi
+
+# ---- RGSS 版本识别 ----
+VER=0
+if [ -f "$GAME_DIR/Game.ini" ]; then
+    LIB=$(grep -a -m1 '^Library=' "$GAME_DIR/Game.ini" | cut -d= -f2 | tr -d '\r')
+    case "$LIB" in
+        *RGSS3*) VER=3 ;;
+        *RGSS2*) VER=2 ;;
+        *RGSS1*) VER=1 ;;
+    esac
+fi
+[ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgss3a" ] || [ -f "$GAME_DIR/game.rgss3a" ]; } && VER=3
+[ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgss2a" ] || [ -f "$GAME_DIR/game.rgss2a" ]; } && VER=2
+[ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgssad" ] || [ -f "$GAME_DIR/game.rgssad" ]; } && VER=1
+
+# ---- RTP 搜索路径（两卡顺序）----
+RTP_JSON=""
+for p in /run/sd2/roms/rpgss/_rtp "$DATA/roms/rpgss/_rtp"; do
+    if [ -d "$p" ]; then
+        RTP_JSON="\"$p/XP\",\"$p/VX\",\"$p/VXAce\","
+        break
+    fi
+done
+
+RUN=$SAVE/run
+rm -rf "$RUN"; mkdir -p "$RUN" || die "无法创建运行目录"
+
+# ---- 生成运行配置（不写进游戏目录）----
+cat > "$RUN/mkxp.json" <<JSON
+{
+  "gameFolder": "$GAME_DIR",
+  "rgssVersion": $VER,
+  "dataPathOrg": "PocketRM",
+  "dataPathApp": "$ID",
+  "patches": ["$SAVE/patches"],
+  "RTP": [${RTP_JSON%,}],
+  "windowTitle": "PocketRM",
+  "fullscreen": true,
+  "winResizable": false,
+  "fixedAspectRatio": true,
+  "smoothScaling": 1,
+  "bitmapSmoothScaling": 1,
+  "vsync": true,
+  "fixedFramerate": 60,
+  "frameSkip": false,
+  "enableReset": false,
+  "enableSettings": true,
+  "anyAltToggleFS": false,
+  "allowSymlinks": true,
+  "displayFPS": false,
+  "solidFonts": ["wqy-microhei", "wenquanyi micro hei", "noto sans cjk sc"],
+  "fontSub": ["simhei=wqy-microhei", "simsun=wqy-microhei", "ms gothic=wqy-microhei"]
+}
+JSON
+
+# 游戏自带的 mkxp.json 作为基底（保留其手感设置），gameFolder 仍以本游戏为准
+if [ -f "$GAME_DIR/mkxp.json" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$GAME_DIR/mkxp.json" "$RUN/mkxp.json" <<'PY'
+import json,sys
+try:
+    base=json.load(open(sys.argv[1]))
+    ours=json.load(open(sys.argv[2]))
+except Exception:
+    sys.exit(0)
+ours.update(base)
+ours["gameFolder"]=json.load(open(sys.argv[2]))["gameFolder"]
+json.dump(ours,open(sys.argv[2],"w"),ensure_ascii=False,indent=2)
+PY
+fi
+
+# ---- 运行环境 ----
+export HOME=${HOME:-/data/home}
+export XDG_DATA_HOME="$SAVE/data"
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run}
+export SDL_KMSDRM_FIRST=${SDL_KMSDRM_FIRST:-${BANANA_TOP:-DSI-2}}
+export SDL_TOUCH_MOUSE_EVENTS=0
+export SDL_AUDIODRIVER=alsa
+export SDL_OPENGL_ES_DRIVER=1
+export LD_LIBRARY_PATH="$APP/runtime/lib:${LD_LIBRARY_PATH:-}"
+export GAMEDIR="$GAME_DIR"
+export TERM=linux
+
+log "启动 RGSS$VER : $GAME_DIR"
+log "存档: $SAVE/data"
+cd "$RUN" || die "无法进入运行目录"
+
+"$BIN" 2>&1 | tee "$SAVE/logs/session.log"
+RC=${PIPESTATUS[0]}
+log "退出码 $RC"
+# 非重启退出：只有意外退出才写崩溃提示（137 是设计内的 SIGKILL 收尾）
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ]; then
+    printf 'game_crash\nrc=%s\n' "$RC" > "$STATUS_FILE" 2>/dev/null
+fi
+exit "$RC"
