@@ -15,10 +15,10 @@
 
 > **非官方声明。** PocketRM 是一款面向 BananaOS 的非官方应用，并非由 BananaOS 开发者制作、认可或支持，也不与其存在任何关联。支持与问题反馈请提交到本项目自己的 [issue 追踪器](https://github.com/xboo1985/PocketRM/issues)，而非 BananaOS 项目。
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.8"><strong>v0.2.9 · 正式版</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.2.10"><strong>v0.2.10 · 正式版</strong></a> · BananaOS 0.8.1</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.9/PocketRM-v0.2.9-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.2.10/PocketRM-v0.2.10-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.2 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
 </p>
 
 ## 这是什么
@@ -28,7 +28,8 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 - **原生系统货架** —— `roms/rpgss/` 下的每个游戏文件夹或 `.zip` 都会出现在主菜单「RPG Maker」行，选中即直接启动。文件夹游戏不用改名、不用压缩：`auto-cover.py` 会自动生成 `<名字>.rgssdir` 占位文件，让货架把文件夹列出来。
 - **标题画面自动封面（v0.2.7）** —— 缺封面的游戏从自己的标题画面提取：`auto-cover.py` 读取 `Data/System.rvdata2`（XP 为 `System.rxdata` / `System.rvdata`）里的 `@title1_name` / `@title_name`，在散装文件或 `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad` 加密档案里定位 `Graphics/Titles1`（VX / VX Ace）或 `Graphics/Titles`（XP）的标题图，等比缩放成货架要求的 320×448 `media/box/<stem>.png`。有 `Titles2` 前景图时按同一比例叠在中央；XP 自定义标题画面（`Graphics/Pictures/Title-BG*.png`）作为兜底。不再生成文字占位卡，找不到标题图的游戏就不生成封面。
 - **按键对齐 EasyRPG 与强制退出（v0.2.4 / v0.2.5）** —— `launch-game.sh` 导出 `SDL_GAMECONTROLLERCONFIG`，键帽与同机 EasyRPG 一致：**A** 确定、**B** 取消/菜单、**Y** 冲刺（Shift）、**X** 附加键、**L/R** 翻页、十字键方向。游戏运行中按 **F + Start**，经系统 `/usr/libexec/banana/gw-hotkeys` 发送 SIGTERM 强制退出并回到货架。
-- **zip 缓存与存档落点** —— `.zip` 游戏解包到可写缓存（`roms/rpgss/.pocketrm-cache/<md5>/`），不写入游戏原目录。存档落在游戏所在卡的 `roms/savestates/rpgss/<游戏ID>/data/`；运行日志在 `savestates/rpgss/<游戏ID>/logs/session.log`。
+- **zip 缓存与存档落点** —— `.zip` 游戏解包到可写缓存（`roms/rpgss/.pocketrm-cache/<md5>/`），不写入游戏原目录。存档落在游戏所在卡的 `roms/savestates/rpgss/<游戏ID>/data/`；每局会写 `logs/launcher.log`（路径、RGSS 版本、生效配置、退出码、时长）和 `logs/session.log`（引擎输出，上一份保留为 `session.prev.log`）。
+- **Win32API 兜底（v0.2.10）** —— RPG Maker 时代的游戏常用 `Win32API.new('kernel32' / 'user32', ...)` 做音量、假全屏、窗口技巧。mkxp-z 的 MiniFFI 在 DLL 不存在时直接抛 `RuntimeError`，而这发生在脚本加载阶段，游戏还没到标题画面就退出。`patches/000-win32-stub.rb` 现在通过 `mkxp.json` 的 `preloadScript` 先执行，把加载不到的库变成返回 0 的空操作；能加载的库仍走原实现。
 - **脚本兼容修复（v0.2.6）** —— 游戏同时带 `Game.rgss3a` 和散装 `Data/Scripts.rvdata2` 时，把游戏目录放到 `mkxp.json` 的 `patches` 最前面，让散装兼容脚本覆盖档案里的旧副本；游戏自带 `mkxp.json` 作为基底合并。
 - **内置运行时** —— 静态编译 Ruby 3.1.3p185、OpenAL-soft、SDL2_sound、theoraplay，加 `runtime/lib/` 里 11 个私有 SONAME 库；图形复用掌机系统 SDL2（双屏补丁版）与 SDL2_image，音频走 ALSA。
 - **系统货架图标 + 幂等安装/卸载** —— `install.sh` 逐字节保留地把 `[rpgss]` 合并进 `systems.conf`，用 `shelf-icon.py` 把 `icons.rpgss` 写入当前主题 json，并在两卡创建 RTP 目录。`uninstall.sh` 反向还原注册并移除应用，游戏、存档与封面全部保留。
@@ -43,7 +44,7 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 
 在 **RG DS / RG DS Plus**（BananaOS 0.8.1）上：
 
-1. 下载 [v0.2.9 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.9/PocketRM-v0.2.9-BananaOS-aarch64.zip)；
+1. 下载 [v0.2.10 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.2.10/PocketRM-v0.2.10-BananaOS-aarch64.zip)；
 2. 解压到第一张卡的 **`/data/store` 目录**。ZIP 顶层直接是 `apps/` 和 `tiles/`，没有 `store/` 外层，也没有 `roms/ports/`；
 3. 打开 **PocketRM** 磁贴一次，`launch.sh` 会自动完成注册；也可手动运行 `sh /data/store/apps/pocketrm/install.sh`；
 4. 把你自己的 RPG Maker XP / VX / VX Ace 游戏**文件夹**（含 `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`）或 `.zip` 包放到任意一张卡的 `roms/rpgss/`。ZIP 不含任何商业游戏。

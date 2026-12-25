@@ -9,9 +9,17 @@ BIN=$APP/runtime/mkxp-z
 GAME="${1:-}"
 ORIG_GAME=$GAME
 STATUS_FILE=$DATA/roms/rpgss/.pocketrm-exit.status
+# 全局一行摘要（每次运行追加一行，跨游戏都看得见）；每局详细日志在存档目录里
+SUM_LOG=$DATA/roms/rpgss/.pocketrm-launch.log
+LOG=""
 
-log()  { echo "[PocketRM] $*"; }
-die()  { echo "[PocketRM][ERROR] $*" >&2; exit 1; }
+log() {
+    echo "[PocketRM] $*"
+    if [ -n "$LOG" ]; then
+        printf '[%s] %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true
+    fi
+}
+die()  { log "ERROR: $*"; echo "[PocketRM][ERROR] $*" >&2; exit 1; }
 
 [ -n "$GAME" ] || die "未收到游戏路径"
 [ -e "$GAME" ] || die "找不到游戏: $GAME"
@@ -89,6 +97,17 @@ esac
 SAVE=$SAVE_ROOT/$ID
 mkdir -p "$SAVE"/{data,patches,logs} || die "无法创建存档目录: $SAVE"
 
+# 每局一份可读日志：launcher.log（本脚本）+ session.log（引擎 stdout/stderr）。
+# 引擎日志原先每次都被 > 覆盖，一崩就没证据；这里改成保留上一份 session.prev.log。
+LOG=$SAVE/logs/launcher.log
+[ -f "$LOG" ] && [ "$(stat -c '%s' "$LOG" 2>/dev/null || echo 0)" -gt 262144 ] && mv -f "$LOG" "$SAVE/logs/launcher.prev.log"
+SESS=$SAVE/logs/session.log
+[ -f "$SESS" ] && mv -f "$SESS" "$SAVE/logs/session.prev.log"
+START_TS=$(date +%s)
+log "===== 启动 $(date '+%F %T') ====="
+log "游戏: $ORIG_GAME"
+log "目录: $GAME_DIR"
+
 # 全局补丁层（随包携带的 Ruby 补丁）
 if [ -d "$APP/patches" ]; then
     cp -f "$APP"/patches/*.rb "$SAVE/patches/" 2>/dev/null || true
@@ -137,6 +156,17 @@ PATCH_JSON=""
 for p in "${PATCHES[@]}"; do PATCH_JSON="$PATCH_JSON\"$p\","; done
 PATCH_JSON=${PATCH_JSON%,}
 
+# ---- 前置 Ruby 脚本（mkxp-z preloadScript）----
+# 这些 .rb 在游戏脚本之前执行，用来做引擎级兜底（Win32API 哑调用等）。
+PRELOAD_JSON=""
+for p in "$SAVE"/patches/*.rb; do
+    [ -f "$p" ] && PRELOAD_JSON="$PRELOAD_JSON\"$p\","
+done
+PRELOAD_JSON=${PRELOAD_JSON%,}
+if [ -n "$PRELOAD_JSON" ]; then
+    log "前置补丁: $(ls "$SAVE"/patches/*.rb 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' ')"
+fi
+
 # ---- 生成运行配置（不写进游戏目录）----
 cat > "$RUN/mkxp.json" <<JSON
 {
@@ -145,6 +175,7 @@ cat > "$RUN/mkxp.json" <<JSON
   "dataPathOrg": "PocketRM",
   "dataPathApp": "$ID",
   "patches": [${PATCH_JSON}],
+  "preloadScript": [${PRELOAD_JSON}],
   "RTP": [${RTP_JSON%,}],
   "windowTitle": "PocketRM",
   "fullscreen": true,
@@ -175,10 +206,13 @@ try:
 except Exception:
     sys.exit(0)
 our_patches=ours.get("patches",[])
+our_pre=ours.get("preloadScript",[])
 ours.update(base)
 # 我们的补丁层（含覆盖档案的散文件层）始终排在最前，游戏自带 mkxp.json 只能追加
 bp=[p for p in base.get("patches",[]) if p not in our_patches]
 ours["patches"]=our_patches+bp
+# 前置脚本同理：我们的兜底补丁必须先跑，游戏自带的排在后面
+ours["preloadScript"]=our_pre+[p for p in base.get("preloadScript",[]) if p not in our_pre]
 ours["gameFolder"]=json.load(open(sys.argv[2]))["gameFolder"]
 json.dump(ours,open(sys.argv[2],"w"),ensure_ascii=False,indent=2)
 PY
@@ -219,12 +253,14 @@ cd "$RUN" || die "无法进入运行目录"
 # runtime/ 下，$RUN/mkxp.json 只是暂存/留档；不这样做游戏会读到默认值：
 # rgssVersion=0、gameFolder=""，找不到 Game.ini 后退成 RGSS1 立即退出。
 cp -f "$RUN/mkxp.json" "$APP/runtime/mkxp.json" || die "无法写入运行配置 $APP/runtime/mkxp.json"
+cp -f "$RUN/mkxp.json" "$SAVE/logs/mkxp-last.json" 2>/dev/null || true
+log "配置: RGSS$VER / 前置补丁 $(ls "$SAVE"/patches/*.rb 2>/dev/null | wc -l) 个 / 已存 mkxp-last.json"
 
 # ---- 启动引擎（后台），并挂上 F + Start 强制退出 ----
 # 复用系统自带的 gw-hotkeys（Game&Watch 同款热键监听）：按住 F(guide/btn10) + Start
 # 给引擎 PID 发 SIGTERM。用法与 /usr/libexec/banana/run-gw 一致。
 # 菜单关闭游戏时会 TERM 本脚本，这里转给引擎（run-gw / run-retroarch 同款做法）。
-"$BIN" >"$SAVE/logs/session.log" 2>&1 &
+"$BIN" >"$SESS" 2>&1 &
 GPID=$!
 trap 'kill -TERM "$GPID" 2>/dev/null' TERM INT HUP
 HOTKEY=""
@@ -238,7 +274,26 @@ while kill -0 "$GPID" 2>/dev/null; do
     wait "$GPID"; W=$?; [ "$W" = 127 ] && break; RC=$W
 done
 [ -n "$HOTKEY" ] && kill "$HOTKEY" 2>/dev/null
-log "退出码 $RC"
+DUR=$(( $(date +%s) - START_TS ))
+case "$RC" in
+    0)        KIND="正常退出" ;;
+    137|143)  KIND="信号收尾（F+Start / 菜单关闭）" ;;
+    *)        KIND="异常退出" ;;
+esac
+log "退出码 $RC（$KIND），运行 ${DUR}s"
+
+# 把引擎日志尾部收进 launcher.log：一次崩溃现场就够定位，不用再去翻别的文件
+if [ -s "$SESS" ]; then
+    log "---- session.log 尾部 ----"
+    tail -n 40 "$SESS" 2>/dev/null | while IFS= read -r l; do
+        printf '[%s]   %s\n' "$(date '+%F %T')" "$l" >>"$LOG" 2>/dev/null || true
+    done
+fi
+
+# 全局一行摘要：哪个游戏、跑了多久、怎么结束的
+printf '%s\t%s\trc=%s\t%ss\t%s\n' "$(date '+%F %T')" "$ID" "$RC" "$DUR" "$KIND" \
+    >>"$SUM_LOG" 2>/dev/null || true
+
 # 非重启退出：只有意外退出才写崩溃提示（137/143 是设计内的信号收尾：SIGKILL/SIGTERM，含 F+Start 强退）
 if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ] && [ "$RC" -ne 143 ]; then
     printf 'game_crash\nrc=%s\n' "$RC" > "$STATUS_FILE" 2>/dev/null

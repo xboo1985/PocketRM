@@ -2,6 +2,27 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.10] - 2026-12-26
+
+### Win32API 兜底 + 每局可读日志
+
+- 新增前置补丁 `packaging/app/patches/000-win32-stub.rb`：给 `Win32API#initialize`
+  包一层 rescue，`kernel32` / `user32` 之类的 Windows DLL 在掌机上加载失败时不再抛
+  `RuntimeError`，而是记成哑对象、`call` 一律返回 0。真能加载的库仍走 mkxp-z 原实现。
+  修掉的是「日系游戏用 Win32API 做音量/假全屏/Aero 抖动 → 脚本加载阶段崩溃秒退」这一类：
+  `King Exit`（`155:音量調整` 要 `kernel32`）、`Fanastasis`（`199:【差替】エセフルスクリーン`
+  要 `user32`）。
+- 补丁通过 `mkxp.json` 的 `preloadScript` 在游戏脚本之前执行（mkxp-z 的
+  `runRMXPScripts()` 里先跑 preloadScript 再执行脚本数组）。`packaging/app/patches/*.rb`
+  现在会随包安装、复制到存档目录并自动挂进 `preloadScript`，游戏自带 `mkxp.json` 的
+  同名项只能追加在后面。
+- `launch-game.sh` 的日志补齐（原来 `log()` 只打 stdout，前端丢掉，崩溃现场无从查）：
+  - 每局写 `roms/savestates/rpgss/<游戏>/logs/launcher.log`：启动时间、游戏路径、RGSS
+    版本、前置补丁数、生效配置（另存 `mkxp-last.json`）、退出码、运行时长、退出类型；
+  - 退出后自动把 `session.log` 尾部 40 行收进 `launcher.log`，一次崩溃现场就够了；
+  - `session.log` 不再被 `>` 覆盖，上一份保留为 `session.prev.log`；
+  - 另写全局一行摘要 `roms/rpgss/.pocketrm-launch.log`（时间、游戏、rc、时长、类型）。
+
 ## [0.2.9] - 2026-12-25
 
 ### 商店卸载钩子
