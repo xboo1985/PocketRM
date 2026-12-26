@@ -2,6 +2,27 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.12] - 2026-12-26
+
+### 中文字体修复：Font/ 目录登记 + 缺字兜底
+
+- **`Font/`（单数）目录的字体现在会被引擎登记**：mkxp-z 启动时只扫描「挂载层顶层」
+  名称为 `Fonts`（不分大小写）的目录里的 ttf/otf，把字体 family 名（含中文名，例如
+  《小红帽之森 1.2》自带 `Font/萝莉体.ttf` 的「萝莉体」）注册进字体表。许多老 RGSS
+  工程把字体放在单数 `Font/`，引擎扫不到 → 日志 `Primary font not found: 萝莉体`
+  → 退回内置字体，部分汉字渲染成 `□`（标题变「小□帽之森」）。
+  `launch-game.sh` 现在在游戏顶层只有 `Font/` 没有 `Fonts/` 时，把其中的 ttf/otf/ttc
+  复制到补丁挂载层 `<存档>/patches/Fonts/`（mkxp 一定扫描 patches 层），不改动游戏目录
+  （掌机 SD 卡是 exFAT，不能建软/硬链接）。
+- **缺中文字体时兜底**：把 BananaOS 自带的 Fusion Pixel 中文像素字体
+  （`/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf`）也放进
+  同一 `Fonts/` 目录，并用 `mkxp.json` 的 `fontSub` 把常见 Windows 中文字体名
+  （黑体 / 宋体 / 微软雅黑 / 楷体 / 仿宋 / SimHei / SimSun / MSYH …）映射过去。
+  同时修正旧配置里 `fontSub` 写成 `simhei=wqy-microhei`（mkxp-z 的分隔符是 `>`，
+  且掌机并没有 wqy-microhei 这个字体族，旧条目实际全部无效）的问题。
+- 修掉《黑暗圣剑传说》（blackan）、《小红帽之森 1.2》日志里的
+  `Primary font not found: 黑体/宋体/萝莉体`。
+
 ## [0.2.11] - 2026-12-26
 
 ### RTP 独立资源包 + 双卡 RTP 搜索 + Ruby 1.8 属性兼容

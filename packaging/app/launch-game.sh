@@ -189,6 +189,48 @@ PATCH_JSON=""
 for p in "${PATCHES[@]}"; do PATCH_JSON="$PATCH_JSON\"$p\","; done
 PATCH_JSON=${PATCH_JSON%,}
 
+# ---- 字体兼容：Font/（单数）目录 + 缺字体时的中文兜底 ----
+# mkxp-z 只扫描「挂载层顶层」名称是 Fonts（不分大小写）的目录里的 ttf/otf，
+# 并把字体里的 family 名（含中文名，如 萝莉体）注册进字体表。小红帽之森、blackan
+# 等老工程把字体放在单数 Font/，引擎扫不到 → 日志 "Primary font not found: 萝莉体"
+# → 退回内置字体后部分汉字变成 □。
+#  1) 游戏顶层是 Font/ 而没有 Fonts/ 时，把其中的字体复制到补丁挂载层
+#     $SAVE/patches/Fonts/（mkxp 一定会扫描 patches 层）；不动游戏目录本身
+#     （SD 卡是 exFAT，建不了软/硬链接）。
+#  2) 顺带把 BananaOS 自带的 Fusion Pixel 中文像素字体放一份当兜底，配合下面
+#     mkxp.json 的 fontSub 把常见 Windows 中文字体名（黑体/宋体/SimHei…）指过去。
+FONT_OUT=$SAVE/patches/Fonts
+GAME_HAS_FONTS=0
+GAME_FONT_DIR=""
+for _d in "$GAME_DIR"/*; do
+    [ -d "$_d" ] || continue
+    case "$(basename "$_d" | tr 'A-Z' 'a-z')" in
+        fonts) GAME_HAS_FONTS=1 ;;
+        font)  GAME_FONT_DIR=$_d ;;
+    esac
+done
+FONT_LOG=""
+if [ "$GAME_HAS_FONTS" = 0 ] && [ -n "$GAME_FONT_DIR" ]; then
+    mkdir -p "$FONT_OUT" 2>/dev/null
+    for _f in "$GAME_FONT_DIR"/*.[tT][tT][fF] "$GAME_FONT_DIR"/*.[oO][tT][fF] "$GAME_FONT_DIR"/*.[tT][tT][cC]; do
+        [ -f "$_f" ] || continue
+        _dst="$FONT_OUT/$(basename "$_f")"
+        if [ ! -f "$_dst" ] || [ "$(stat -c '%s' "$_f" 2>/dev/null)" != "$(stat -c '%s' "$_dst" 2>/dev/null)" ]; then
+            cp -f "$_f" "$_dst" 2>/dev/null || true
+        fi
+    done
+    FONT_LOG="$(basename "$GAME_FONT_DIR")/ -> 补丁层"
+fi
+FALLBACK_CJK=/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf
+if [ -f "$FALLBACK_CJK" ]; then
+    mkdir -p "$FONT_OUT" 2>/dev/null
+    _dst="$FONT_OUT/_pocketrm_fallback_cjk.ttf"
+    if [ ! -f "$_dst" ] || [ "$(stat -c '%s' "$FALLBACK_CJK" 2>/dev/null)" != "$(stat -c '%s' "$_dst" 2>/dev/null)" ]; then
+        cp -f "$FALLBACK_CJK" "$_dst" 2>/dev/null || true
+    fi
+fi
+[ -n "$FONT_LOG" ] && log "字体: $FONT_LOG（$FONT_OUT）"
+
 # ---- 前置 Ruby 脚本（mkxp-z preloadScript）----
 # 这些 .rb 在游戏脚本之前执行，用来做引擎级兜底（Win32API 哑调用等）。
 PRELOAD_JSON=""
@@ -224,8 +266,8 @@ cat > "$RUN/mkxp.json" <<JSON
   "anyAltToggleFS": false,
   "allowSymlinks": true,
   "displayFPS": false,
-  "solidFonts": ["wqy-microhei", "wenquanyi micro hei", "noto sans cjk sc"],
-  "fontSub": ["simhei=wqy-microhei", "simsun=wqy-microhei", "ms gothic=wqy-microhei"]
+  "solidFonts": ["fusion pixel 12px prop zh-hans"],
+  "fontSub": ["simhei>fusion pixel 12px prop zh-hans", "simsun>fusion pixel 12px prop zh-hans", "ms gothic>fusion pixel 12px prop zh-hans", "黑体>fusion pixel 12px prop zh-hans", "宋体>fusion pixel 12px prop zh-hans", "新宋体>fusion pixel 12px prop zh-hans", "nsimsun>fusion pixel 12px prop zh-hans", "微软雅黑>fusion pixel 12px prop zh-hans", "msyh>fusion pixel 12px prop zh-hans", "microsoft yahei>fusion pixel 12px prop zh-hans", "楷体>fusion pixel 12px prop zh-hans", "kaiti>fusion pixel 12px prop zh-hans", "仿宋>fusion pixel 12px prop zh-hans", "fangsong>fusion pixel 12px prop zh-hans", "幼圆>fusion pixel 12px prop zh-hans", "youyuan>fusion pixel 12px prop zh-hans"]
 }
 JSON
 
