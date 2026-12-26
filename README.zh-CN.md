@@ -108,7 +108,7 @@ Release 附件（KADOKAWA/Enterbrain 官方 RTP 原样重新打包）：
 |---|---|
 | 引擎 | mkxp-z 2.4.2（提交 `a8f9d9ee`，GLES 后端） |
 | 内置 Ruby | 3.1.3p185 |
-| 运行时主程序 | `runtime/mkxp-z`，19,411,640 字节 |
+| 运行时主程序 | `runtime/mkxp-z`，19,423,928 字节 |
 | 运行时 SHA256 | `7ac59ff38778d3da3fcd01a2c6703c438dbb700f06b7dee39dbe4f43f5ae964c` |
 | 私有库 | `runtime/lib/` 下 11 个 SONAME `.so`（physfs、ogg、vorbis、vorbisfile、freetype、pixman、uchardet、libffi、png16、brotlidec、brotlicommon） |
 | 系统库（由掌机提供） | SDL2 2.32（双屏补丁版）、SDL2_image 2.0.8、glibc / libm / libgcc_s / libstdc++ / zlib / ALSA |

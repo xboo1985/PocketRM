@@ -17,3 +17,15 @@
 2. Ruby 扩展 fiddle 编译期缺 `ffi.h`：交叉头目录补入 `ffi.h` / `ffitarget.h` 绕过。
 3. SDL2_sound wrap 的 meson.build 中硬编码 `-I/usr/include` 路径在交叉环境不适用；
    实际由交叉编译器默认 sysroot 头目录解析 SDL2 头。
+
+## 0002-sdl_ttf-prefer-windows-unicode-charmap.patch
+
+- 文件：`subprojects/SDL_ttf-release-2.0.18/SDL_ttf.c`（meson wrap 下载的 SDL_ttf 2.0.18 源码）
+- 改动：`TTF_OpenFontIndexDPIRW` 的字符映射选择改为先独占查找 Windows Unicode BMP
+  `(3,1)`，再进入原有 `(3,0)/(2,1)/(0,*)` 兜底循环。
+- 原因：部分中文字体（如《Zakuzakuactors.ver1.87》的 `RPG.ttf`）的 Apple Unicode `(0,3)`
+  子表残缺（只有 7485 条，缺全部标点/ASCII/假名），且排在 `(3,1)` 完整表（28969 条）之前。
+  原逻辑把 `platform_id == 0` 和 `(3,1)` 放在同一轮循环里先到先得，选中残缺表后标点
+  渲染为 .notdef 方块。修复后引擎统一优先使用完整的 `(3,1)` 表。
+- 应用方式：给 `pocketrm-build/src/subprojects/SDL_ttf-release-2.0.18/SDL_ttf.c` 打此补丁后
+  增量编译并重新链接 `mkxp-z.aarch64`（v0.2.13 起已内置进 `runtime/mkxp-z`）。

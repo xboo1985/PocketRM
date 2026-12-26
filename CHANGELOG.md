@@ -2,6 +2,21 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.13] - 2026-12-27
+
+### 内置 SDL_ttf 字符映射选择修复：中文标点变方块
+
+- 根因：部分中文改版 RPG 字体（如《Zakuzakuactors.ver1.87》的 `RPG.ttf`）内嵌了
+  两个 cmap 子表——Apple Unicode `(0,3)` 只有约 7 千条、缺标点/ASCII/假名，Windows
+  Unicode `(3,1)` 约 2.9 万条完整。内置 SDL_ttf 2.0.18 的 `TTF_OpenFontIndexDPIRW`
+  在选字符映射时把 `platform_id == 0` 与 `(3,1)` 放在同一个循环里「先到先得」，
+  `(0,3)` 子表排在前面就被选中，FreeType 对子表外字符返回 .notdef，导致对话里
+  的 `。，、！？「」` 等全部显示成方块（PC 上走 GDI/HarfBuzz 选 (3,1)，所以正常）。
+- 修复（`patches/0002-sdl_ttf-prefer-windows-unicode-charmap.patch`）：把选择逻辑拆成
+  两轮——先独占查找 `(3,10)` UCS-4，再独占查找 `(3,1)` Windows Unicode BMP，
+  仍找不到才走原来的 `(3,0)/(2,1)/(0,*)` 兜底。重编内置 `libSDL2_ttf.a` 并重新链接
+  `runtime/mkxp-z`，无需再给单个游戏塞替换字体。
+
 ## [0.2.12] - 2026-12-26
 
 ### 中文字体修复：Font/ 目录登记 + 缺字兜底

@@ -108,7 +108,7 @@ You can also fetch them directly from KADOKAWA: `xp_rtp104e.exe`, `vx_rtp102e.zi
 |---|---|
 | Engine | mkxp-z 2.4.2 (commit `a8f9d9ee`, GLES backend) |
 | Embedded Ruby | 3.1.3p185 |
-| Runtime binary | `runtime/mkxp-z`, 19,411,640 bytes |
+| Runtime binary | `runtime/mkxp-z`, 19,423,928 bytes |
 | Runtime SHA256 | `7ac59ff38778d3da3fcd01a2c6703c438dbb700f06b7dee39dbe4f43f5ae964c` |
 | Private libs | 11 SONAME `.so` files in `runtime/lib/` (physfs, ogg, vorbis, vorbisfile, freetype, pixman, uchardet, libffi, png16, brotlidec, brotlicommon) |
 | System libraries (provided by the device) | SDL2 2.32 (dual-screen patched), SDL2_image 2.0.8, glibc / libm / libgcc_s / libstdc++ / zlib / ALSA |

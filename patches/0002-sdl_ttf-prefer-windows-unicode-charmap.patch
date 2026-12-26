@@ -1,0 +1,28 @@
+--- a/subprojects/SDL_ttf-release-2.0.18/SDL_ttf.c
++++ b/subprojects/SDL_ttf-release-2.0.18/SDL_ttf.c
+@@ -1675,10 +1675,23 @@
+         }
+     }
+     if (!found) {
++        /* PocketRM: prefer the 16-bit Microsoft Unicode (3,1) subtable over
++         * Apple Unicode (0,*) / Symbol subtables.  Some CJK patched fonts ship
++         * a truncated Apple Unicode (0,3) subtable listed first; selecting it
++         * makes punctuation/ASCII/kana render as missing-glyph boxes while the
++         * complete (3,1) subtable is ignored. */
+         for (i = 0; i < face->num_charmaps; i++) {
+             FT_CharMap charmap = face->charmaps[i];
+-            if ((charmap->platform_id == 3 && charmap->encoding_id == 1) /* Windows Unicode */
+-             || (charmap->platform_id == 3 && charmap->encoding_id == 0) /* Windows Symbol */
++            if (charmap->platform_id == 3 && charmap->encoding_id == 1) { /* Windows Unicode (BMP) */
++                found = charmap;
++                break;
++            }
++        }
++    }
++    if (!found) {
++        for (i = 0; i < face->num_charmaps; i++) {
++            FT_CharMap charmap = face->charmaps[i];
++            if ((charmap->platform_id == 3 && charmap->encoding_id == 0) /* Windows Symbol */
+              || (charmap->platform_id == 2 && charmap->encoding_id == 1) /* ISO Unicode */
+              || (charmap->platform_id == 0)) { /* Apple Unicode */
+                 found = charmap;

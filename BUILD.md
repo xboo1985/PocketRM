@@ -33,6 +33,10 @@ ruby_system=disabled（内置 Ruby 3.1.3）, b_lundef=false
 3. subprojects/theora.wrap：去掉与 Ubuntu orig tarball 不匹配的 source_hash 校验，
    源码包取自 aliyun ubuntu-ports 镜像。
 
+4. （v0.2.13）打 `patches/0002-sdl_ttf-prefer-windows-unicode-charmap.patch` 到
+   `src/subprojects/SDL_ttf-release-2.0.18/SDL_ttf.c`：优先选 Windows Unicode (3,1)
+   cmap，避免残缺 Apple Unicode (0,3) 子表导致中文标点变方块；仅增量重编 SDL_ttf 与链接。
+
 ## 产物
 runtime/mkxp-z（strip-unneeded 后 ~19.4 MB，RUNPATH=$ORIGIN/lib）
 + 11 个私有 .so（runtime/lib）：
