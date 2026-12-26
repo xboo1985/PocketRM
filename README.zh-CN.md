@@ -35,6 +35,12 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 - **双卡 RTP 搜索（v0.2.11）** —— 两张卡上找到的 `_rtp`（`/run/sd2/roms/rpgss/_rtp`、`/data/roms/rpgss/_rtp`）都会进入 `mkxp.json` 的 `RTP` 数组，并写一行 `RTP: …` 进 `launcher.log`；旧版见到第一张卡的 `_rtp` 就停下，另一张卡上的 RTP 用不上。
 - **脚本兼容修复（v0.2.6）** —— 游戏同时带 `Game.rgss3a` 和散装 `Data/Scripts.rvdata2` 时，把游戏目录放到 `mkxp.json` 的 `patches` 最前面，让散装兼容脚本覆盖档案里的旧副本；游戏自带 `mkxp.json` 作为基底合并。
 - **内置运行时** —— 静态编译 Ruby 3.1.3p185、OpenAL-soft、SDL2_sound、theoraplay，加 `runtime/lib/` 里 11 个私有 SONAME 库；图形复用掌机系统 SDL2（双屏补丁版）与 SDL2_image，音频走 ALSA。
+- **双屏游戏墙（v0.3.0）** —— 从商店打开 PocketRM 磁贴不再只是「注册完就退」，而是进启动器：
+  **上屏** 4 列 × 2 行封面墙（一屏 8 个，方向键移动、X 按卡筛选、Y 进设置），**下屏**是选中游戏的
+  详情页（引擎版本、卡位、体积、路径、简介、存档数与最近存档时间、RTP 就位状态、
+  封面・缓存・字体三项体检、底部按键条）。它不碰 DRM，只把两帧 640×480 RGBA8888 写进系统现成的
+  双屏桥接（`/dev/shm/easyrpg-app-top|bottom`）；启动游戏前先停桥接交出 DRM master，退出后自动重开
+  ——这也是游戏运行时下屏保持黑屏的原因。货架图标仍然直启游戏，启动器是纯增量。
 - **系统货架图标 + 幂等安装/卸载** —— `install.sh` 逐字节保留地把 `[rpgss]` 合并进 `systems.conf`，用 `shelf-icon.py` 把 `icons.rpgss` 写入当前主题 json，并在两卡创建 RTP 目录。`uninstall.sh` 反向还原注册并移除应用，游戏、存档与封面全部保留。
 - **安装无需编译器** —— 辅助脚本全部是纯 Python 3 + ctypes，无 pip 依赖。
 

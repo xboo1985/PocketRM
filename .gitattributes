@@ -11,3 +11,6 @@
 *.so   binary
 *.so.* binary
 *.png  binary
+
+# GBK 码表是二进制，别让 text=auto 改行尾
+*.bin  binary
