@@ -35,6 +35,7 @@ cp "$ROOT/packaging/app/"*.sh "$APP_STAGE/"
 cp "$ROOT/packaging/app/"*.txt "$APP_STAGE/" 2>/dev/null || true
 find "$ROOT/packaging/app/bin" -maxdepth 1 -type f -exec cp {} "$APP_STAGE/bin/" \;
 cp "$ROOT/packaging/app/patches/"* "$APP_STAGE/patches/"
+find "$ROOT/packaging/app/assets" -maxdepth 1 -type f -exec cp {} "$APP_STAGE/assets/" \;
 cp "$ROOT/LICENSE-PocketRM.md" "$APP_STAGE/assets/" 2>/dev/null || true
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP_STAGE/assets/" 2>/dev/null || true
 cp "$ROOT/packaging/tiles/PocketRM.sh" "$STAGE/tiles/PocketRM.sh"
@@ -72,7 +73,7 @@ fi
 
 # --- 版本号与可执行位 ---
 printf '%s\n' "$VER" > "$APP_STAGE/VERSION"
-chmod +x "$APP_STAGE/"*.sh "$APP_STAGE/bin/"*.py "$STAGE/tiles/PocketRM.sh" 2>/dev/null || true
+chmod +x "$APP_STAGE/"*.sh "$APP_STAGE/bin/"*.py "$APP_STAGE/bin/pkm-bridge-wrap" "$STAGE/tiles/PocketRM.sh" 2>/dev/null || true
 
 # 清理缓存与临时文件
 python3 -I -c "import os,shutil,sys; app=sys.argv[1]; [shutil.rmtree(os.path.join(app,d),ignore_errors=True) for d in ('__pycache__',os.path.join('bin','__pycache__'))]" "$APP_STAGE"

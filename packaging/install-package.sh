@@ -6,6 +6,6 @@
 set -eu
 D=/data/store/apps/pocketrm
 [ -f "$D/install.sh" ] || { echo "no app at $D (extract the ZIP into /data/store)" >&2; exit 1; }
-chmod +x "$D/"*.sh "$D/bin/"*.py "$D/runtime/mkxp-z" /data/store/tiles/PocketRM.sh 2>/dev/null || true
+chmod +x "$D/"*.sh "$D/bin/"*.py "$D/bin/pkm-bridge-wrap" "$D/runtime/mkxp-z" /data/store/tiles/PocketRM.sh 2>/dev/null || true
 sh "$D/install.sh"
 echo "PocketRM installed; open the RPG Maker shelf to play."

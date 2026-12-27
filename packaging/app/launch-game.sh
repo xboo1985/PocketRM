@@ -1,4 +1,6 @@
 #!/bin/bash
+# 自保护：若被 busybox sh(ash) 调用，自动用 bash 重入（脚本含数组与 {} 展开）
+if [ -z "${BASH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi
 # PocketRM 货架入口：launch-game.sh <游戏路径>
 # 由系统货架 [rpgss] 段的 run= 调用，%ROM% 为带引号的游戏文件夹/zip 路径。
 set -u
@@ -104,28 +106,38 @@ LOG=$SAVE/logs/launcher.log
 SESS=$SAVE/logs/session.log
 [ -f "$SESS" ] && mv -f "$SESS" "$SAVE/logs/session.prev.log"
 START_TS=$(date +%s)
+rm -f "$STATUS_FILE" "$SAVE/logs/last-error.txt" 2>/dev/null || true
 log "===== 启动 $(date '+%F %T') ====="
 log "游戏: $ORIG_GAME"
 log "目录: $GAME_DIR"
 
 # 全局补丁层（随包携带的 Ruby 补丁）
+# 先清理上次遗留的 .rb，防止旧版本删过/改过名的补丁残留后继续被 preload
 if [ -d "$APP/patches" ]; then
+    rm -f "$SAVE"/patches/*.rb 2>/dev/null || true
     cp -f "$APP"/patches/*.rb "$SAVE/patches/" 2>/dev/null || true
 fi
 
-# ---- RGSS 版本识别 ----
+# ---- RGSS 版本识别（与启动器/补封面共用 engine_probe.py，口径一致）----
 VER=0
-if [ -f "$GAME_DIR/Game.ini" ]; then
-    LIB=$(grep -a -m1 '^Library=' "$GAME_DIR/Game.ini" | cut -d= -f2 | tr -d '\r')
-    case "$LIB" in
-        *RGSS3*) VER=3 ;;
-        *RGSS2*) VER=2 ;;
-        *RGSS1*) VER=1 ;;
-    esac
+if [ -f "$APP/bin/engine_probe.py" ]; then
+    VER=$(python3 "$APP/bin/engine_probe.py" --ver "$GAME_DIR" 2>/dev/null || echo 0)
 fi
-[ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgss3a" ] || [ -f "$GAME_DIR/game.rgss3a" ]; } && VER=3
-[ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgss2a" ] || [ -f "$GAME_DIR/game.rgss2a" ]; } && VER=2
-[ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgssad" ] || [ -f "$GAME_DIR/game.rgssad" ]; } && VER=1
+case "$VER" in 1|2|3) ;; *) VER=0 ;; esac
+# 未识别到明确特征时的兜底（仅针对 RGSS 目录特征）
+if [ "$VER" = 0 ]; then
+    if [ -f "$GAME_DIR/Game.ini" ]; then
+        LIB=$(grep -a -m1 '^Library=' "$GAME_DIR/Game.ini" | cut -d= -f2 | tr -d '\r' | tr 'a-z' 'A-Z')
+        case "$LIB" in
+            *RGSS3*) VER=3 ;;
+            *RGSS2*) VER=2 ;;
+            *RGSS1*) VER=1 ;;
+        esac
+    fi
+    [ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgss3a" ] || [ -f "$GAME_DIR/game.rgss3a" ]; } && VER=3
+    [ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgss2a" ] || [ -f "$GAME_DIR/game.rgss2a" ]; } && VER=2
+    [ "$VER" = 0 ] && { [ -f "$GAME_DIR/Game.rgssad" ] || [ -f "$GAME_DIR/game.rgssad" ]; } && VER=1
+fi
 
 # ---- RTP 搜索路径（两卡都看）----
 # RTP 素材不随主包分发（三套合计约 250 MB）。用户自行下载 PocketRM-RTP-<ENG>.zip
@@ -156,13 +168,18 @@ for _card in /run/sd2 "$DATA"; do
 done
 
 # 两卡的 _rtp 都加入搜索路径（旧版见到 SD2 的 _rtp 就 break，/data 上的放不进来）
+# 必须校验 Graphics 目录真实存在且至少有一个文件：只解压了空目录骨架的“空壳 RTP”跳过
 RTP_JSON=""
 RTP_FOUND=""
 for p in /run/sd2/roms/rpgss/_rtp "$DATA/roms/rpgss/_rtp"; do
     for e in XP VX VXAce; do
         if [ -d "$p/$e" ]; then
-            RTP_JSON="$RTP_JSON\"$p/$e\","
-            RTP_FOUND="$RTP_FOUND $e@$p"
+            if [ -d "$p/$e/Graphics" ] && [ -n "$(find "$p/$e/Graphics" -type f -print -quit 2>/dev/null)" ]; then
+                RTP_JSON="$RTP_JSON\"$p/$e\","
+                RTP_FOUND="$RTP_FOUND $e@$p"
+            else
+                log "RTP: 跳过空壳目录 $p/$e（Graphics 无素材文件）"
+            fi
         fi
     done
 done
@@ -243,6 +260,9 @@ if [ -n "$PRELOAD_JSON" ]; then
 fi
 
 # ---- 生成运行配置（不写进游戏目录）----
+# 快进（004-r2-fast-forward.rb）：fixedFramerate 必须设 0，否则 C++ setFrameRate 直接忽略
+# 运行时改的 Graphics.frame_rate；vsync 必须 false，否则画面交换锁在屏幕 60Hz。
+# 正常游玩仍由限帧器跑在默认 60fps，004 仅在按住 R2 时把 frame_rate 提到 4x 并开 frameskip。
 cat > "$RUN/mkxp.json" <<JSON
 {
   "gameFolder": "$GAME_DIR",
@@ -258,8 +278,8 @@ cat > "$RUN/mkxp.json" <<JSON
   "fixedAspectRatio": true,
   "smoothScaling": 1,
   "bitmapSmoothScaling": 1,
-  "vsync": true,
-  "fixedFramerate": 60,
+  "vsync": false,
+  "fixedFramerate": 0,
   "frameSkip": false,
   "enableReset": false,
   "enableSettings": true,
@@ -271,25 +291,127 @@ cat > "$RUN/mkxp.json" <<JSON
 }
 JSON
 
-# 游戏自带的 mkxp.json 作为基底（保留其手感设置），gameFolder 仍以本游戏为准
+# 游戏自带的 mkxp.json 作为基底（保留其手感设置），gameFolder 仍以本游戏为准。
+# 注意：很多游戏自带的 mkxp.json 带 // 注释（Fanastasis 就是），Python json.loads 直接吃会报错。
+# 这里先剥 // 行注释与尾逗号（保留字符串内的 https:// 等内容），再把相对路径的
+# preloadScript / RTP / patches 按游戏目录转成绝对路径——因为引擎会把 cwd 切到 runtime/ 与 gameFolder，
+# 相对路径若写错基准，Kawariki 预载补丁就会静默漏跑。RTP 保留游戏自带目录 + 我们的 _rtp 兜底。
 if [ -f "$GAME_DIR/mkxp.json" ] && command -v python3 >/dev/null 2>&1; then
-    python3 - "$GAME_DIR/mkxp.json" "$RUN/mkxp.json" <<'PY'
-import json,sys
+    python3 - "$GAME_DIR/mkxp.json" "$RUN/mkxp.json" "$GAME_DIR" <<'PY' || log "警告: 游戏自带 mkxp.json 合并失败（已用 PocketRM 默认配置）"
+import json, re, sys, os, posixpath
+base_p, run_p, game_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+game_dir_posix = posixpath.normpath(game_dir.replace("\\", "/"))
 try:
-    base=json.load(open(sys.argv[1]))
-    ours=json.load(open(sys.argv[2]))
-except Exception:
-    sys.exit(0)
-our_patches=ours.get("patches",[])
-our_pre=ours.get("preloadScript",[])
+    raw = open(base_p, encoding="utf-8", errors="replace").read()
+    no_cmt = re.sub(r'("(?:\\.|[^"\\])*")|//[^\r\n]*',
+                    lambda m: m.group(1) if m.group(1) else '', raw)
+    no_cmt = re.sub(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])',
+                    lambda m: m.group(1) if m.group(1) else '', no_cmt)
+    base = json.loads(no_cmt)
+    ours = json.load(open(run_p, encoding="utf-8"))
+except Exception as e:
+    print("mkxp.json merge error: %s" % e, file=sys.stderr)
+    sys.exit(1)
+
+orig_game_folder = ours.get("gameFolder") or game_dir
+our_patches = list(ours.get("patches", []))
+our_pre = list(ours.get("preloadScript", []))
+our_rtp = list(ours.get("RTP", []))
+our_fontsub = list(ours.get("fontSub", []))
+
+def abs_paths(entries, kind="file"):
+    out = []
+    for p in entries or []:
+        if not isinstance(p, str) or not p:
+            continue
+        p = p.replace("\\", "/")
+        if not p.startswith("/"):
+            p = posixpath.normpath(posixpath.join(game_dir_posix, p))
+        if kind == "file" and not os.path.isfile(p):
+            print("mkxp.json merge: skip missing file %s" % p, file=sys.stderr)
+            continue
+        if kind == "dir" and not os.path.isdir(p):
+            print("mkxp.json merge: skip missing dir %s" % p, file=sys.stderr)
+            continue
+        if p not in out:
+            out.append(p)
+    return out
+
 ours.update(base)
 # 我们的补丁层（含覆盖档案的散文件层）始终排在最前，游戏自带 mkxp.json 只能追加
-bp=[p for p in base.get("patches",[]) if p not in our_patches]
-ours["patches"]=our_patches+bp
-# 前置脚本同理：我们的兜底补丁必须先跑，游戏自带的排在后面
-ours["preloadScript"]=our_pre+[p for p in base.get("preloadScript",[]) if p not in our_pre]
-ours["gameFolder"]=json.load(open(sys.argv[2]))["gameFolder"]
-json.dump(ours,open(sys.argv[2],"w"),ensure_ascii=False,indent=2)
+ours["patches"] = list(dict.fromkeys(our_patches + abs_paths(base.get("patches", []), kind="dir")))
+# 前置脚本同理：我们的兜底补丁必须先跑，游戏自带的（如 Kawariki preload.rb）转绝对路径后接上
+pre_base = abs_paths(base.get("preloadScript", []))
+ours["preloadScript"] = list(dict.fromkeys(our_pre + pre_base))
+# 自带 RTP 目录放前面，_rtp 完整资源兜底放后面
+rtp_base = abs_paths(base.get("RTP", []), kind="dir")
+ours["RTP"] = list(dict.fromkeys(rtp_base + our_rtp))
+if base.get("postloadScript"):
+    ours["postloadScript"] = abs_paths(base.get("postloadScript"), kind="file")
+# 字体替换表：游戏自己的映射在前，我们的中文字体兜底追加在后
+ours["fontSub"] = list(dict.fromkeys(list(base.get("fontSub", []) or []) + our_fontsub))
+ours["gameFolder"] = orig_game_folder
+# 游戏自带 mkxp.json 若带 fixedFramerate/vsync 也不能覆盖我们的限帧器控制
+ours["fixedFramerate"] = 0
+ours["vsync"] = False
+ours["frameSkip"] = False
+json.dump(ours, open(run_p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PY
+fi
+
+# ---- 读取启动器设置：画面缩放（next game 生效）与存档自动备份 ----
+# 无 settings.json（用户尚未进过设置页）时也要按启动器 DEFAULT_SETTINGS 生效，
+# 否则 UI 显示「最近邻 / 备份开」而实际跑的是模板 smoothScaling=1 且不备份。
+if command -v python3 >/dev/null 2>&1; then
+    python3 - "$APP/settings.json" "$RUN/mkxp.json" "$SAVE" <<'PY' || log "警告: 应用 settings.json 设置失败"
+import json, os, sys, time, shutil
+sp, mp, save = sys.argv[1], sys.argv[2], sys.argv[3]
+cfg = {"scale_mode": "nearest", "brightness": 60, "fps_limit": 60, "save_backup": True}
+try:
+    with open(sp, encoding="utf-8") as f:
+        loaded = json.load(f)
+    if isinstance(loaded, dict):
+        for k, v in loaded.items():
+            if v is not None:
+                cfg[k] = v
+except FileNotFoundError:
+    pass
+except Exception as e:
+    print("read settings.json failed (fallback to defaults): %s" % e)
+
+# 1. smoothScaling / bitmapSmoothScaling: nearest=0, smooth=1
+try:
+    m = json.load(open(mp, encoding="utf-8"))
+    sm = 0 if cfg.get("scale_mode", "nearest") == "nearest" else 1
+    m["smoothScaling"] = sm
+    m["bitmapSmoothScaling"] = sm
+    json.dump(m, open(mp, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+except Exception as e:
+    print("apply scale_mode failed: %s" % e)
+
+# 2. save auto-backup before launch (keep latest 5)
+if cfg.get("save_backup", True):
+    sdir = os.path.join(save, "data")
+    if os.path.isdir(sdir):
+        bdir = os.path.join(save, "save-backup")
+        os.makedirs(bdir, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        dst = os.path.join(bdir, stamp)
+        n = 0
+        try:
+            for fn in os.listdir(sdir):
+                fp = os.path.join(sdir, fn)
+                if os.path.isfile(fp) and os.path.getsize(fp) < 32 * 1024 * 1024:
+                    os.makedirs(dst, exist_ok=True)
+                    shutil.copy2(fp, os.path.join(dst, fn))
+                    n += 1
+            if n == 0:
+                shutil.rmtree(dst, ignore_errors=True)
+            olds = sorted([d for d in os.listdir(bdir) if os.path.isdir(os.path.join(bdir, d))])
+            for old in olds[:-5]:
+                shutil.rmtree(os.path.join(bdir, old), ignore_errors=True)
+        except Exception as e:
+            print("save backup failed: %s" % e)
 PY
 fi
 
@@ -301,6 +423,9 @@ mkdir -p "$HOME" 2>/dev/null
 export XDG_DATA_HOME="$SAVE/data"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run}
 export SDL_KMSDRM_FIRST=${SDL_KMSDRM_FIRST:-${BANANA_TOP:-DSI-2}}
+# 强制 KMSDRM：PocketRM 双屏启动器为了在内存画图把自己的进程 SDL_VIDEODRIVER 设成了 dummy，
+# 若被 mkxp-z 子进程继承就会报 "OpenGL support ... (dummy)" 秒退；这里强制指定 kmsdrm，不再回退 dummy。
+export SDL_VIDEODRIVER=kmsdrm
 export SDL_TOUCH_MOUSE_EVENTS=0
 
 # ---- 手柄映射：对齐 EasyRPG（RetroArch）在 RG DS Plus 上的布局 ----
@@ -317,6 +442,26 @@ export SDL_AUDIODRIVER=alsa
 export SDL_OPENGL_ES_DRIVER=1
 export LD_LIBRARY_PATH="$APP/runtime/lib:${LD_LIBRARY_PATH:-}"
 export GAMEDIR="$GAME_DIR"
+# Win32API INI 读写兜底（000-win32-stub.rb）存到本游戏独立存档目录，避免多游戏共用 runtime/Game.ini
+export POCKETRM_SAVE_DIR="$SAVE"
+# 缺封面（或只有静态低置信封面 .guess 待升级）时，交给 005-title-cover.rb 在游戏内抓真实标题画面
+COVER_ROOT=$DATA/roms/rpgss
+case "$ORIG_GAME" in
+    /run/sd2/*) COVER_ROOT=/run/sd2/roms/rpgss ;;
+esac
+COVER_BOX="$COVER_ROOT/media/box"
+mkdir -p "$COVER_BOX" 2>/dev/null || true
+[ -d "$COVER_BOX" ] || { COVER_BOX=$DATA/roms/rpgss/media/box; mkdir -p "$COVER_BOX" 2>/dev/null || true; }
+COVER_DST="$COVER_BOX/$STEM.png"
+export POCKETRM_COVER_SNAP=""
+if [ ! -f "$COVER_DST" ] || [ -f "$COVER_DST.guess" ]; then
+    export POCKETRM_COVER_SNAP="$SAVE/logs/title-cover-snap.png"
+    rm -f "$POCKETRM_COVER_SNAP" "$SAVE/logs/.cover-cur.png" "$SAVE/logs/.cover-ref.png" 2>/dev/null || true
+fi
+# R2 快进状态文件（pocketrm-hotkeys.py 在按住 R2 时写 4、松开写 1，004 补丁读）
+FF_STATE=${POCKETRM_FF_FILE:-/tmp/pocketrm-ff}
+export POCKETRM_FF_FILE="$FF_STATE"
+printf '1' > "$FF_STATE" 2>/dev/null || true
 export TERM=linux
 
 log "启动 RGSS$VER : $GAME_DIR"
@@ -332,15 +477,24 @@ cp -f "$RUN/mkxp.json" "$SAVE/logs/mkxp-last.json" 2>/dev/null || true
 log "配置: RGSS$VER / 前置补丁 $(ls "$SAVE"/patches/*.rb 2>/dev/null | wc -l) 个 / 已存 mkxp-last.json"
 
 # ---- 启动引擎（后台），并挂上 F + Start 强制退出 ----
-# 复用系统自带的 gw-hotkeys（Game&Watch 同款热键监听）：按住 F(guide/btn10) + Start
-# 给引擎 PID 发 SIGTERM。用法与 /usr/libexec/banana/run-gw 一致。
+# 不用系统的 gw-hotkeys：它是 Game&Watch 专用版 MAME 的热键工具，
+# 单按 F 松开会发 SIGUSR1、单按 L2 会发 SIGUSR2，mkxp-z 未捕获这两个信号会直接被杀（rc=138/140）。
+# 改用 PocketRM 自研 pocketrm-hotkeys.py：只在 F + Start 同时按住时发 SIGTERM，
+# 单按 F、单按 L2 等所有其他按键一律不发信号；另由 --ff-file 把按住 R2 写成 4x 倍率给 004 补丁读取，交给游戏自己响应。
+# 双保险：子 shell 里忽略 SIGUSR1/SIGUSR2 再 exec mkxp-z（exec 保留 SIG_IGN 属性），
+# 防止任何外部守护误发 USR1/USR2 把引擎打死。
 # 菜单关闭游戏时会 TERM 本脚本，这里转给引擎（run-gw / run-retroarch 同款做法）。
-"$BIN" >"$SESS" 2>&1 &
+QUIT_MARK="$RUN/.hotkey-quit"
+rm -f "$QUIT_MARK"
+(
+    trap '' USR1 USR2
+    exec "$BIN" >"$SESS" 2>&1
+) &
 GPID=$!
 trap 'kill -TERM "$GPID" 2>/dev/null' TERM INT HUP
 HOTKEY=""
-if [ -x /usr/libexec/banana/gw-hotkeys ]; then
-    /usr/libexec/banana/gw-hotkeys "$GPID" >/dev/null 2>&1 &
+if [ -f "$APP/bin/pocketrm-hotkeys.py" ]; then
+    python3 "$APP/bin/pocketrm-hotkeys.py" "$GPID" --marker "$QUIT_MARK" --ff-file "$FF_STATE" >>"$LOG" 2>&1 &
     HOTKEY=$!
 fi
 wait "$GPID"
@@ -349,12 +503,47 @@ while kill -0 "$GPID" 2>/dev/null; do
     wait "$GPID"; W=$?; [ "$W" = 127 ] && break; RC=$W
 done
 [ -n "$HOTKEY" ] && kill "$HOTKEY" 2>/dev/null
+[ -n "$HOTKEY" ] && wait "$HOTKEY" 2>/dev/null
+rm -f "$FF_STATE" 2>/dev/null || true
+# 游戏内实机抓到了真实标题画面 → 退出后合成标准 320×448 封面（不受本次运行成败影响）
+if [ -n "${POCKETRM_COVER_SNAP:-}" ] && [ -s "$POCKETRM_COVER_SNAP" ]; then
+    if python3 "$APP/bin/auto-cover.py" --compose-snap "$POCKETRM_COVER_SNAP" "$COVER_DST" >/dev/null 2>&1; then
+        log "封面: 已由游戏内标题画面生成 $COVER_DST"
+    else
+        log "封面: 游戏内截图合成封面失败"
+    fi
+fi
+rm -f "${POCKETRM_COVER_SNAP:-/nonexistent}" "$SAVE/logs/.cover-cur.png" "$SAVE/logs/.cover-ref.png" 2>/dev/null || true
 DUR=$(( $(date +%s) - START_TS ))
-case "$RC" in
-    0)        KIND="正常退出" ;;
-    137|143)  KIND="信号收尾（F+Start / 菜单关闭）" ;;
-    *)        KIND="异常退出" ;;
-esac
+if [ -f "$QUIT_MARK" ]; then
+    # F+Start 主动退出属于正常收尾，归一化为 0，不写 game_crash，上层不弹崩溃提示
+    KIND="信号收尾（F+Start 热键退出）"
+    RC=0
+    rm -f "$QUIT_MARK"
+else
+    # mkxp-z 遇到未捕获 Ruby 异常或建窗失败（OpenGL/dummy）时进程退出码仍可能是 0，
+    # 不能只看 RC 就标「正常退出」：检查 session.log 里的明确致命特征并改成非零退出 + game_crash。
+    FATAL_RE='Error creating window|Error creating renderer|\((NoMethodError|RGSSError|LoadError|RuntimeError|ArgumentError|TypeError|NameError|ZeroDivisionError|SyntaxError|IndexError|IOError|NotImplementedError|SecurityError|RangeError|RegexpError|EncodingError|SystemCallError)\)|\(Errno::[A-Za-z0-9]+\)'
+    if [ -f "$SESS" ] && grep -Eq "$FATAL_RE" "$SESS" 2>/dev/null; then
+        FIRST_ERR=$(grep -E -m1 "$FATAL_RE" "$SESS" 2>/dev/null | tr -d '\r\n' | cut -c1-180)
+        printf '%s\n' "$FIRST_ERR" > "$SAVE/logs/last-error.txt" 2>/dev/null || true
+        RC=1
+        KIND="启动失败（脚本或显示异常，详见 session.log）"
+        log "检测到引擎致命错误: $FIRST_ERR"
+        printf 'game_crash\nreason=%s\nrc=%s\n' "$FIRST_ERR" "$RC" > "$STATUS_FILE" 2>/dev/null || true
+    else
+        case "$RC" in
+            0)        KIND="正常退出" ;;
+            137|143)  KIND="信号收尾（菜单关闭）" ;;
+            *)
+                      KIND="异常退出"
+                      REASON=$(tail -n 15 "$SESS" 2>/dev/null | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-180)
+                      printf '%s\n' "$REASON" > "$SAVE/logs/last-error.txt" 2>/dev/null || true
+                      printf 'game_crash\nreason=%s\nrc=%s\n' "$REASON" "$RC" > "$STATUS_FILE" 2>/dev/null || true
+                      ;;
+        esac
+    fi
+fi
 log "退出码 $RC（$KIND），运行 ${DUR}s"
 
 # 把引擎日志尾部收进 launcher.log：一次崩溃现场就够定位，不用再去翻别的文件
@@ -370,7 +559,7 @@ printf '%s\t%s\trc=%s\t%ss\t%s\n' "$(date '+%F %T')" "$ID" "$RC" "$DUR" "$KIND" 
     >>"$SUM_LOG" 2>/dev/null || true
 
 # 非重启退出：只有意外退出才写崩溃提示（137/143 是设计内的信号收尾：SIGKILL/SIGTERM，含 F+Start 强退）
-if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ] && [ "$RC" -ne 143 ]; then
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ] && [ "$RC" -ne 143 ] && [ ! -s "$STATUS_FILE" ]; then
     printf 'game_crash\nrc=%s\n' "$RC" > "$STATUS_FILE" 2>/dev/null
 fi
 exit "$RC"

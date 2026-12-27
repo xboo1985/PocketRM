@@ -17,9 +17,20 @@ if [ -f "$APP/bin/auto-cover.py" ] && mkdir /tmp/pocketrm-autocover.lock 2>/dev/
     setsid sh -c 'timeout 90 python3 /data/store/apps/pocketrm/bin/auto-cover.py >/dev/null 2>&1; rmdir /tmp/pocketrm-autocover.lock 2>/dev/null' >/dev/null 2>&1 &
 fi
 
-# v0.2 暂无应用内选择器：游戏从系统货架直接进入。
-# 将来放置 bin/pocketrm-picker.py 后在此调用。
+# 商店磁贴/入口打开双屏启动器；系统货架点具体游戏则走 launch-game.sh 直启（1A）。
+# 不 exec：picker 退出后兜底清理可能残留的桥接进程与 SHM，防止孤儿桥接占死 DRM 造成黑屏。
 if [ -x "$APP/bin/pocketrm-picker.py" ]; then
-    exec python3 "$APP/bin/pocketrm-picker.py" "$@"
+    python3 "$APP/bin/pocketrm-picker.py" "$@"
+    RC=$?
+    if [ -f /run/banana/pocketrm-app-bridge.pid ]; then
+        BP=$(cat /run/banana/pocketrm-app-bridge.pid 2>/dev/null)
+        if [ -n "$BP" ] && kill -0 "$BP" 2>/dev/null; then
+            kill -TERM "$BP" 2>/dev/null
+            sleep 1
+            kill -KILL "$BP" 2>/dev/null
+        fi
+    fi
+    rm -f /run/banana/pocketrm-app-bridge.pid /dev/shm/easyrpg-app-top /dev/shm/easyrpg-app-bottom
+    exit $RC
 fi
 exit 0

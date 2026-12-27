@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "note": "PocketRM 内置专属简介补充层（优先级高于 rmdb.json 大库）。修改 entries 里的 desc 或往 games 里加 {'游戏标题': {'desc': '简介'}} 即可覆盖。",
+  "entries": {
+    "bs1": {
+      "name": "BLACK SOULS",
+      "author": "イニミニマニモ？",
+      "year": "2018",
+      "desc": "被浓雾笼罩的失落帝国，迷雾将人类变成了恐怖野兽。你扮演在绝境中醒来的无名不死者，探索黑暗童话与哥特恐怖交织的开放世界，邂逅以爱丽丝、白雪公主、小红帽等童话为原型的同伴，体验紧张的 ATB 回合制战斗与多重结局。"
+    },
+    "bs2": {
+      "name": "BLACK SOULS II",
+      "author": "イニミニマニモ？",
+      "year": "",
+      "desc": "BLACK SOULS 正统续作，舞台是充满恐怖怪物、看似荒废而荒诞的世界，延续系列标志性的黑暗童话与类魂叙事氛围。在残酷而奇诡的国度中探索解谜，以紧张感十足的战斗对抗强敌，与性格鲜明的同伴相遇或别离，走向多分支结局。"
+    },
+    "lrrh": {
+      "name": "小红帽之森（紅ずきんの森）",
+      "author": "イニミニマニモ？",
+      "year": "2016",
+      "desc": "BLACK SOULS 作者早期推出的黑暗奇幻 RPG（系列前传性质作品）。操控失忆的小红帽，借助镜子穿越雾之森、湖之森、真暗之森、雪之森等异世界迷宫。采用明雷遇敌制，击败魔物与迷宫深处的强敌，逐步找回记忆并揭开箱庭世界的真相。"
+    },
+    "asanuma": {
+      "name": "浅沼小姐想要回家！",
+      "author": "プラスカゼット",
+      "year": "2023",
+      "desc": "普通女生浅沼彩香被传送到异世界成为勇者，唯有击败传说中的“灾祸魔女”才能回家。玩法类似经典魔塔，战斗与拾取道具受到 MP 资源限制，需要通过调制和种植药水、利用女神像强化来规划路线，开启一段小冒险故事。"
+    },
+    "king_exit": {
+      "name": "KING EXIT",
+      "author": "深爪貴族",
+      "year": "2017",
+      "desc": "曾剿灭魔族、被奉为救世主的英雄少女格奥伊斯，三年后却失去家园与亲人，背负罪名被投入永久封印魔法的地下监狱。在那里她结识双目失明的少女斯迪阿拉，两人决心一同逃狱。采用 HP/MP/TP 回合制战斗、主线约 18 小时的本格剧情 RPG。"
+    },
+    "fanastasis": {
+      "name": "[DE:]Fanastasis",
+      "author": "Mosamosa",
+      "year": "2019",
+      "desc": "以“探索与发现”为核心的长篇类魂 RPG。失去肉身与记忆的主角灵魂在红眼少女的引导下，探索浓雾笼罩、隐藏通路密布的卡农王国。地图连通设计如银河恶魔城般精密，通过窥视死者残留思念、寻找隐藏宝箱与道具拓展探索范围，拼凑记忆与世界的真相。"
+    },
+    "zakuzaku": {
+      "name": "ざくざくアクターズ（随性大冒险）",
+      "author": "はむすた",
+      "year": "",
+      "desc": "近 40 名个性鲜明的伙伴可陆续加入队伍的长篇高自由度育成 RPG。职业与技能可自由搭配，能按喜好培养每位角色、组建独一无二的战斗小队，并在推进剧情的同时扩建与强化己方据点、挑战各式强敌。"
+    },
+    "light_king": {
+      "name": "光明王传说",
+      "author": "crobatspr",
+      "year": "2023",
+      "desc": "描绘战争与权谋的策略推理剧情向 RPG。古老魔法帝国因贵族叛乱濒临分裂，无法使用魔法的王子洛林带领“光明军”踏上光复王权之路。玩法分“战役”与“推理”两部分：前者为回合制战棋决策，后者选择线索推理解谜，全程以策略选择推进。"
+    },
+    "dark_sword": {
+      "name": "黑暗圣剑传说",
+      "author": "柳柳（66RPG）",
+      "year": "2005",
+      "desc": "被誉为“中文 RM 游戏开山之作”的经典剧情 RPG，在 DOS 游戏《魔武王》框架上大幅扩充重制。讲述前魔军将军法帝斯弃邪归正、在时空轮回与恩怨纠葛中找回自我并讨伐魔王的故事，拥有深度重做的战斗与养成系统。"
+    }
+  },
+  "by_stem": {
+    "BLACKSOULS1": "bs1",
+    "Black Souls 1": "bs1",
+    "Black Souls I": "bs1",
+    "BLACKSOULS2": "bs2",
+    "Black Souls 2": "bs2",
+    "Black Souls II": "bs2",
+    "小红帽之森1.2": "lrrh",
+    "小红帽之森": "lrrh",
+    "Asanuma": "asanuma",
+    "King Exit": "king_exit",
+    "Fanastasis V1.15": "fanastasis",
+    "Fanastasis": "fanastasis",
+    "Zakuzakuactors.ver1.87": "zakuzaku",
+    "Zakuzakuactors": "zakuzaku",
+    "随性大冒险": "zakuzaku",
+    "光明王传说": "light_king",
+    "黑暗圣剑传说": "dark_sword",
+    "blackan": "dark_sword"
+  },
+  "by_title": {
+    "BLACK SOULS": "bs1",
+    "BLACK SOULS II": "bs2",
+    "BLACK SOULS Ⅱ 简体中文版": "bs2",
+    "小红帽之森": "lrrh",
+    "紅ずきんの森": "lrrh",
+    "浅沼小姐想要回家": "asanuma",
+    "浅沼小姐想要回家！": "asanuma",
+    "KING EXIT": "king_exit",
+    "[DE:]Fanastasis": "fanastasis",
+    "ざくざくアクターズ": "zakuzaku",
+    "随性大冒险": "zakuzaku",
+    "光明王传说": "light_king",
+    "黑暗圣剑传说": "dark_sword",
+    "黑暗圣剑传说·1.0完整版": "dark_sword"
+  },
+  "games": {}
+}

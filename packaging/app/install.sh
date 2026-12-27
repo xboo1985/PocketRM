@@ -18,7 +18,7 @@ command -v python3 >/dev/null 2>&1 || PY=python
 mkdir -p "$(dirname "$SYS")"
 
 # 兜底补执行位（解压链路若未保留 POSIX 权限也能跑）。
-chmod +x "$APP/"*.sh "$APP/bin/"*.py "$APP/runtime/mkxp-z" \
+chmod +x "$APP/"*.sh "$APP/bin/"*.py "$APP/bin/pkm-bridge-wrap" "$APP/runtime/mkxp-z" \
          "$DATA/store/tiles/PocketRM.sh" 2>/dev/null || true
 
 # 首次运行备份一次用户 systems.conf（之后升级不再覆盖原备份）。

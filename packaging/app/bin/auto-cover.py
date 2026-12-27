@@ -30,9 +30,16 @@ SDL2，像素合成后用标准库 zlib 手写 PNG。无任何 pip 依赖。
 import os
 import sys
 import ctypes
+import re
 import struct
 import zipfile
 import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import engine_probe
+except Exception:
+    engine_probe = None
 
 # ---------------- 路径与常量 ----------------
 ROOTS = [
@@ -103,17 +110,16 @@ def surface_rgba(surf):
     target = conv or surf
     S = ctypes.cast(target, ctypes.POINTER(Surface)).contents
     w, h, pitch = S.w, S.h, S.pitch
-    raw = (ctypes.c_ubyte * (pitch * h)).from_address(S.pixels)
+    raw = bytes((ctypes.c_ubyte * (pitch * h)).from_address(S.pixels))
+    rb = w * 4
+    if pitch != rb:
+        raw = b"".join(raw[y * pitch:y * pitch + rb] for y in range(h))
+    # SDL_PIXELFORMAT_RGBA8888 小端内存字节序为 BGRA -> RGBA，用 C 速度步长切片互换
     out = bytearray(w * h * 4)
-    for y in range(h):
-        row = y * pitch
-        dst = y * w * 4
-        for x in range(w):
-            src = row + x * 4
-            out[dst + x * 4 + 0] = raw[src + 3]
-            out[dst + x * 4 + 1] = raw[src + 2]
-            out[dst + x * 4 + 2] = raw[src + 1]
-            out[dst + x * 4 + 3] = raw[src + 0]
+    out[0::4] = raw[3::4]
+    out[1::4] = raw[2::4]
+    out[2::4] = raw[1::4]
+    out[3::4] = raw[0::4]
     if conv:
         _sdl.SDL_FreeSurface(conv)
     return w, h, out
@@ -160,13 +166,108 @@ def write_png(path, buf):
     ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
     png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
            chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
-    with open(path, "wb") as f:
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "wb") as f:
         f.write(png)
+    os.replace(tmp, path)
+
+
+def surface_rgb_compact(surf, w, h):
+    """直接取 surface 缩放/转换为 RGB 紧凑缓冲（供小尺寸模糊底使用）。"""
+    dst = _sdl.SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_RGBA8888)
+    if not dst:
+        return None
+    _sdl.SDL_UpperBlitScaled(surf, None, dst, None)
+    _, _, bpx = surface_rgba(dst)
+    _sdl.SDL_FreeSurface(dst)
+    rgb = bytearray(w * h * 3)
+    rgb[0::3] = bpx[0::4]
+    rgb[1::3] = bpx[1::4]
+    rgb[2::3] = bpx[2::4]
+    return rgb
+
+
+def box_blur_rgb_sized(src, w, h, r=2, passes=2):
+    """w×h RGB 缓冲的盒模糊（边界按最近像素延拓）。"""
+    buf = bytearray(src)
+    n1, n2 = h, w
+    for _ in range(passes):
+        for horiz in (True, False):
+            dst = bytearray(len(buf))
+            span = 2 * r + 1
+            lines = n1 if horiz else n2
+            ln_step = w * 3 if horiz else 3
+            st = 3 if horiz else w * 3
+            ext = w if horiz else h
+            for ln in range(lines):
+                base = ln * ln_step
+                a0 = a1 = a2 = 0
+                for k in range(-r, r + 1):
+                    idx = 0 if k < 0 else (ext - 1 if k >= ext else k)
+                    p = base + idx * st
+                    a0 += buf[p]; a1 += buf[p + 1]; a2 += buf[p + 2]
+                for i in range(ext):
+                    p = base + i * st
+                    dst[p] = a0 // span; dst[p + 1] = a1 // span; dst[p + 2] = a2 // span
+                    oi = i - r
+                    ii = i + r + 1
+                    oi = 0 if oi < 0 else (ext - 1 if oi >= ext else oi)
+                    ii = 0 if ii < 0 else (ext - 1 if ii >= ext else ii)
+                    po = base + oi * st
+                    pi = base + ii * st
+                    a0 += buf[pi] - buf[po]; a1 += buf[pi + 1] - buf[po + 1]; a2 += buf[pi + 2] - buf[po + 2]
+            buf = dst
+    return buf
+
+
+def upscale_nearest_rgb(src, sw, sh, dw, dh):
+    """与 SDL_UpperBlitScaled 中心采样一致的最近邻 RGB 放大。"""
+    out = bytearray(dw * dh * 3)
+    xmap = [min(sw - 1, (x * sw) // dw) for x in range(dw)]
+    row_cache = {}
+    for y in range(dh):
+        sy = min(sh - 1, (y * sh) // dh)
+        if sy not in row_cache:
+            srow = bytearray(src[sy * sw * 3:(sy + 1) * sw * 3])
+            drow = bytearray(dw * 3)
+            # 按 run 展开相同源列，减少 Python 循环
+            last = -1
+            for dx, sx in enumerate(xmap):
+                if sx != last:
+                    seg_start = dx
+                    last = sx
+                drow[dx * 3] = srow[sx * 3]
+                drow[dx * 3 + 1] = srow[sx * 3 + 1]
+                drow[dx * 3 + 2] = srow[sx * 3 + 2]
+            row_cache[sy] = bytes(drow)
+        out[y * dw * 3:(y + 1) * dw * 3] = row_cache[sy]
+    return out
+
+
+def crop_rgb(src, sw, ox, oy, cw, ch):
+    out = bytearray(cw * ch * 3)
+    stride = cw * 3
+    for y in range(ch):
+        s = ((oy + y) * sw + ox) * 3
+        out[y * stride:(y + 1) * stride] = src[s:s + stride]
+    return out
 
 
 # ---------------- 封面合成 ----------------
 def paste_rgba(dst, src, sw, sh, x0, y0):
     """把 RGBA 图 src 以 alpha 混合贴到 RGB 画布 dst 的 (x0,y0)。"""
+    # 快路径：完全不透明时按行用步长 slice 赋值（C 速度）
+    if src[3::4] == b"\xff" * (sw * sh) and x0 >= 0 and y0 >= 0 and x0 + sw <= W and y0 + sh <= H:
+        for y in range(sh):
+            srow = y * sw * 4
+            drow = ((y0 + y) * W + x0) * 3
+            dseg = dst[drow:drow + sw * 3]
+            px = src[srow:srow + sw * 4]
+            dseg[0::3] = px[0::4]
+            dseg[1::3] = px[1::4]
+            dseg[2::3] = px[2::4]
+            dst[drow:drow + sw * 3] = dseg
+        return
     for y in range(sh):
         dy = y0 + y
         if dy < 0 or dy >= H:
@@ -230,42 +331,44 @@ def box_blur_rgb(buf, r=12, passes=2):
     return buf
 
 
+def dim_rgb(buf, num=120, den=255):
+    """RGB 字节串整体乘 num/den（按 256 拆 3 路步长切片，避免逐像素 Python 循环）。"""
+    out = bytearray(len(buf))
+    lut = bytes((i * num) // den for i in range(256))
+    out[0::3] = buf[0::3].translate(lut)
+    out[1::3] = buf[1::3].translate(lut)
+    out[2::3] = buf[2::3].translate(lut)
+    return out
+
+
 def build_cover(main_surf, overlay_surf=None):
     """标题画面 -> 320×448 RGB 封面画布。"""
     S = ctypes.cast(main_surf, ctypes.POINTER(Surface)).contents
     w, h = S.w, S.h
 
-    # 背景：缩到很小再放大当模糊底，按 cover 铺满并居中裁剪，再压暗。
-    tiny = scale_surface(main_surf, max(4, w // 64), max(3, h // 64))
-    if not tiny:
-        return None
+    # 背景：先在缩小缓冲上做等比例半径的盒模糊再放大（盒模糊是线性算子，先模糊后放大
+    # 与放大后大半径模糊等价，但计算量降到约 1/64），再压暗铺底。
     s_cover = max(W / float(w), H / float(h))
     cw = max(W, int(round(w * s_cover)))
     ch = max(H, int(round(h * s_cover)))
-    bg_s = scale_surface(tiny, cw, ch)
-    _sdl.SDL_FreeSurface(tiny)
-    if not bg_s:
+    sf = 0.125
+    sw, sh = max(8, int(round(cw * sf))), max(8, int(round(ch * sf)))
+    tiny = scale_surface(main_surf, sw, sh)
+    if not tiny:
         return None
-    bw, bh, bpx = surface_rgba(bg_s)
-    _sdl.SDL_FreeSurface(bg_s)
-    ox = (bw - W) // 2
-    oy = (bh - H) // 2
-    out = bytearray(W * H * 3)
-    for y in range(H):
-        sy = oy + y
-        for x in range(W):
-            sx = ox + x
-            si = (sy * bw + sx) * 4
-            di = (y * W + x) * 3
-            out[di] = bpx[si]
-            out[di + 1] = bpx[si + 1]
-            out[di + 2] = bpx[si + 2]
-    # 最近邻放大后大色块明显，做两遍盒式模糊再压暗当柔和底图。
-    out = box_blur_rgb(out, r=12, passes=2)
-    for i in range(0, len(out), 3):
-        out[i] = out[i] * 120 // 255
-        out[i + 1] = out[i + 1] * 120 // 255
-        out[i + 2] = out[i + 2] * 120 // 255
+    r_small = max(1, int(round(12 * (sw / float(cw)))))
+    # 直接在紧凑 RGB 缓冲上做可分离小盒模糊（像素数已缩小 64 倍）
+    raw_tiny = surface_rgb_compact(tiny, sw, sh)
+    _sdl.SDL_FreeSurface(tiny)
+    if not raw_tiny:
+        return None
+    blurred = box_blur_rgb_sized(raw_tiny, sw, sh, r=r_small, passes=2)
+    # 最近邻放大回封面裁剪尺寸（与 scale_surface 的 SDL_UpperBlitScaled 最近邻一致）
+    out = upscale_nearest_rgb(blurred, sw, sh, cw, ch)
+    ox = (cw - W) // 2
+    oy = (ch - H) // 2
+    out = crop_rgb(out, cw, ox, oy, W, H)
+    out = dim_rgb(out, 120, 255)
 
     # 主体：等比 fit 到 320×448 居中。
     s_fit = min(W / float(w), H / float(h))
@@ -441,6 +544,10 @@ class RGSSArchive:
         data = f.read(size)
         if len(data) < size:
             raise IOError("truncated archive entry %s" % name)
+        return self._decrypt(data, sub)
+
+    @staticmethod
+    def _decrypt(data, sub):
         out = bytearray(len(data))
         k = sub
         for i in range(0, len(data), 4):
@@ -449,6 +556,16 @@ class RGSSArchive:
             out[i:i + len(chunk)] = struct.pack("<I", val)[:len(chunk)]
             k = (k * 7 + 3) & 0xFFFFFFFF
         return bytes(out)
+
+    def read_head(self, key, n=64):
+        """只读并解密条目前 n 字节（读 PNG/JPG 宽高时避免整图解密，大幅提速）。"""
+        name, off, size, sub = self.entries[key]
+        take = min(size, int(n))
+        if take <= 0:
+            return b""
+        self.f.seek(off)
+        data = self.f.read(take)
+        return self._decrypt(data, sub)
 
 
 # ---------------- 读取 System 里的标题图名 ----------------
@@ -545,66 +662,317 @@ def extract_by_name(src, archive, folder, name):
     return None
 
 
-def pick_title_images(src, archive, tnames):
-    """返回 (main_bytes, overlay_bytes|None)。"""
+# ---------------- 四级取图链 ----------------
+def image_wh(data):
+    """从图片字节头解析 (w, h)，支持 PNG / BMP / JPG；失败返回 (0, 0)。无需解码整图。"""
+    if not data or len(data) < 24:
+        return 0, 0
+    if data[:4] == b"\x89PNG":
+        return struct.unpack(">II", data[16:24])
+    if data[:2] == b"BM" and len(data) >= 26:
+        w, h = struct.unpack("<ii", data[18:26])
+        return w, abs(h)
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        n = len(data)
+        while i + 9 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            i += 2
+            if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                continue
+            seglen = struct.unpack(">H", data[i:i + 2])[0]
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                          0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF) and i + 7 <= n:
+                h, w = struct.unpack(">HH", data[i + 3:i + 7])
+                return w, h
+            if seglen < 2:
+                break
+            i += seglen
+    return 0, 0
+
+
+def rtp_engines_dir(rg):
+    name = {1: "XP", 2: "VX", 3: "VXAce"}.get(rg, "VXAce")
+    dirs = []
+    for base in ("/run/sd2/roms/rpgss/_rtp", "/data/roms/rpgss/_rtp"):
+        d = os.path.join(base, name)
+        if os.path.isdir(d):
+            dirs.append(d)
+    return dirs
+
+
+def read_rtp_image(rg, folders, name):
+    """在本地展开的 RTP 目录里找 <folder>/<name>（stem 大小写不敏感）并返回字节。"""
+    if not name:
+        return None
+    base_name = os.path.basename(name.replace("\\", "/"))
+    stem, ext = os.path.splitext(base_name)
+    for d in rtp_engines_dir(rg):
+        for folder in folders:
+            # folders 统一传相对于 RTP 引擎根目录的路径（如 Graphics/Titles1）
+            gdir = os.path.join(d, folder)
+            if not os.path.isdir(gdir):
+                continue
+            try:
+                entries = os.listdir(gdir)
+            except OSError:
+                continue
+            # 先精确文件名匹配，再按去扩展名 stem 匹配
+            for fn in entries:
+                if ext and fn.lower() == base_name.lower():
+                    try:
+                        with open(os.path.join(gdir, fn), "rb") as f:
+                            return f.read()
+                    except OSError:
+                        pass
+            for fn in sorted(entries):
+                f_stem, f_ext = os.path.splitext(fn)
+                if f_ext.lower() in EXTS and f_stem.lower() == stem.lower():
+                    try:
+                        with open(os.path.join(gdir, fn), "rb") as f:
+                            return f.read()
+                    except OSError:
+                        pass
+    return None
+
+
+def is_pure_rtp_path(k):
+    """路径里是否属于游戏包内附带的纯 RTP 库目录（如 RGSS/、RGSS2/、RGSS3/），
+    挑游戏自定义背景时优先避开这些通用素材目录。"""
+    parts = k.split("/")
+    for seg in parts[:-2]:
+        if seg in ("rgss", "rgss2", "rgss3", "rtp", "_rtp", "pocketrm-rtp"):
+            return True
+    return False
+
+
+def iter_scripts_sources(src, archive):
+    """读取 Scripts.rvdata2/.rvdata/.rxdata 并提取脚本源码列表（容错失败返回 []）。"""
+    raw = None
+    for rel in ("data/scripts.rvdata2", "data/scripts.rvdata", "data/scripts.rxdata"):
+        ref = src.find(rel)
+        if ref:
+            raw = src.read(ref)
+            break
+        if archive:
+            k = find_suffix(list(archive.entries.keys()), rel)
+            if k:
+                raw = archive.read(k)
+                break
+    if not raw or raw[:2] != b"\x04\x08":
+        return []
+    try:
+        data = raw
+        pos = 2
+        syms = []
+
+        def ri():
+            nonlocal pos
+            c = data[pos]
+            pos += 1
+            if c == 0:
+                return 0
+            if 5 < c < 128:
+                return c - 5
+            if c < 5:
+                n = c
+                v = int.from_bytes(data[pos:pos + n], "little")
+                pos += n
+                return v
+            if c >= 251:
+                n = 256 - c
+                v = int.from_bytes(data[pos:pos + n], "little")
+                pos += n
+                return v - (1 << (8 * n))
+            return c - 251
+
+        def ro(depth=0):
+            nonlocal pos
+            if depth > 8:
+                raise ValueError("deep")
+            t = data[pos:pos + 1]
+            pos += 1
+            if t == b"0":
+                return None
+            if t in (b"T", b"F"):
+                return t == b"T"
+            if t == b"i":
+                return ri()
+            if t in (b'"', b"S"):
+                n = ri()
+                s = data[pos:pos + n]
+                pos += n
+                return s
+            if t == b"I":
+                o = ro(depth + 1)
+                cnt = ri()
+                for _ in range(cnt):
+                    ro(depth + 1)
+                    ro(depth + 1)
+                return o
+            if t == b":":
+                n = ri()
+                s = data[pos:pos + n]
+                pos += n
+                syms.append(s)
+                return s
+            if t == b";":
+                return syms[ri()]
+            if t == b"[":
+                n = ri()
+                return [ro(depth + 1) for _ in range(n)]
+            raise ValueError("tag %r" % t)
+
+        arr = ro()
+        out = []
+        for e in arr:
+            if isinstance(e, list) and len(e) >= 3 and isinstance(e[2], bytes):
+                try:
+                    out.append(zlib.decompress(e[2]).decode("utf-8", "ignore"))
+                except Exception:
+                    pass
+        return out
+    except Exception:
+        return []
+
+
+def _try_extract_any(src, archive, rel_paths):
+    """按给定相对路径列表在散装/加密档案里找图（带目录后缀匹配）。"""
+    for rel in rel_paths:
+        rel = rel.replace("\\", "/").strip().lstrip("/")
+        if not rel.lower().startswith("graphics/"):
+            continue
+        stem = os.path.splitext(rel)[0]
+        data = extract_image(src, archive, stem)
+        if data:
+            return data
+    return None
+
+
+def _extract_method_bodies(code, method_name):
+    """粗略切出 def <method_name> ... end 的代码体，避免把整个脚本的图片字符串混在一起。"""
+    out = []
+    lines = code.splitlines()
+    for i, l in enumerate(lines):
+        if re.match(r"\s*def\s+%s\b" % re.escape(method_name), l):
+            depth = 0
+            body = []
+            for j in range(i, min(len(lines), i + 160)):
+                s = lines[j]
+                if re.match(r"\s*(def|if|unless|case|while|until|for|begin|class|module)\b", s) and not re.search(r"\b(then|end)\b", s):
+                    depth += 1
+                elif re.match(r"\s*(do|begin)\b", s) and not re.search(r"\bend\b", s):
+                    depth += 1
+                body.append(s)
+                if re.search(r"\bend\b", s) and not s.strip().startswith("end") and (" do " in s or s.strip().endswith("do") or "if " in s):
+                    pass
+                if re.match(r"\s*end\b", s):
+                    depth -= 1
+                    if depth <= 0:
+                        break
+            out.append("\n".join(body))
+    return out
+
+
+def pick_custom_background(src, archive):
+    """第三级：title1 为空或标准路径找不到时的静态兜底（只认标题脚本明确指定的图片，
+    绝不挑「面积最大的图」或随机 RTP 背景凑数——那些往往只是漩涡/光圈特效贴图）。
+    找不到返回 None，交给第四级「游戏内实机抓真实标题画面」生成永久真封面。
+    返回 (bytes, conf='low') 或 (None, 'none')。
+    """
+    srcs = iter_scripts_sources(src, archive)
+    re_full = re.compile(r"[\"']((?:\./)?Graphics/(?:Titles1|Pictures|Parallaxes|System)/[^\"'\n]+?)[\"']")
+    re_cache = re.compile(r"Cache\.(?:picture|parallax|title1)\(\s*[\"']([^\"'\n]+)[\"']")
+
+    # 先从 Scene_Title 的 create_background / create_foreground 方法体里找明确路径
+    paths = []
+    for code in srcs:
+        if "Scene_Title" not in code and "create_background" not in code:
+            continue
+        bodies = _extract_method_bodies(code, "create_background") + \
+            _extract_method_bodies(code, "create_foreground")
+        for b in bodies:
+            for m in re_full.finditer(b):
+                p = m.group(1)
+                if not p.lower().endswith(EXTS):
+                    p = os.path.splitext(p)[0]
+                paths.append(p)
+            for m in re_cache.finditer(b):
+                n = m.group(1)
+                for d in ("Graphics/Pictures", "Graphics/Parallaxes", "Graphics/Titles1"):
+                    paths.append(d + "/" + n)
+    # 其次匹配文件名里明确带 title/logo 的引用
+    for code in srcs:
+        if "Scene_Title" not in code:
+            continue
+        for m in re_full.finditer(code):
+            p = m.group(1)
+            base = os.path.basename(p).lower()
+            if any(w in base for w in ("title", "logo")):
+                paths.append(os.path.splitext(p)[0])
+
+    seen = set()
+    ordered = []
+    for p in paths:
+        if p not in seen:
+            seen.add(p)
+            ordered.append(p)
+    img = _try_extract_any(src, archive, ordered[:80])
+    if img and image_wh(img)[0] >= 320:
+        return img
+    return None
+
+
+def pick_title_images(src, archive, tnames, rg=3):
+    """四级取图链（前三层静态，第四层实机抓图由补丁负责）。
+    返回 (main_bytes, overlay_bytes|None, conf)，conf 为 'high' / 'low' / 'none'。
+    """
+    t1 = tnames.get("title1") or tnames.get("xp")
+    t2 = tnames.get("title2")
+
+    if rg == 1:
+        folders = ["Graphics/Titles", "Graphics/Titles1", "Graphics/Pictures"]
+    elif rg == 2:
+        folders = ["Graphics/System", "Graphics/Titles", "Graphics/Titles1"]
+    else:
+        folders = ["Graphics/Titles1"]
+
+    # 第 1 级：包内标准标题图（按 System 里的 title1 名）
     main = None
     overlay = None
-    if tnames.get("title1"):
-        main = extract_by_name(src, archive, "Graphics/Titles1", tnames["title1"])
-    if not main and tnames.get("xp"):
-        main = extract_by_name(src, archive, "Graphics/Titles", tnames["xp"])
-        if not main:
-            main = extract_by_name(src, archive, "Graphics/Titles1", tnames["xp"])
-    if tnames.get("title2"):
-        overlay = extract_by_name(src, archive, "Graphics/Titles2", tnames["title2"])
+    if t1:
+        for folder in folders:
+            main = extract_by_name(src, archive, folder, t1)
+            if main:
+                break
+    if t2:
+        overlay = extract_by_name(src, archive, "Graphics/Titles2", t2)
+    if main:
+        return main, overlay, "high"
 
-    if not main:
-        # 兜底 1：Graphics/Titles1 或 Graphics/Titles 下任意一张图
-        img_re = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
-        cands = []
-        for k in src.keys():
-            if (k.startswith("graphics/titles1/") or k.startswith("graphics/titles/")) \
-                    and k.endswith(img_re):
-                cands.append(k)
-        if archive:
-            for k in archive.entries:
-                if (k.startswith("graphics/titles1/") or k.startswith("graphics/titles/")) \
-                        and k.endswith(img_re):
-                    cands.append("\x00" + k)
-        if cands:
-            cands.sort()
-            c = cands[0]
-            if c.startswith("\x00"):
-                main = archive.read(c[1:])
-            else:
-                main = src.read(src.files[c])
+    # 第 2 级：包内没有 Titles 目录但标题图名非空（如小红帽 Fountain+Leaves）→ 本地 _rtp 补图
+    if t1:
+        rtp_main = read_rtp_image(rg, folders, t1)
+        if rtp_main:
+            if not overlay and t2:
+                overlay = read_rtp_image(rg, ["Graphics/Titles2", "Graphics/System"], t2)
+            return rtp_main, overlay, "high"
 
-    if not main:
-        # 兜底 2：XP 自定义标题画面（Graphics/Pictures/Title-BG*.png 等）
-        picks = []
-        for k in src.keys():
-            if k.startswith("graphics/pictures/") and "title" in k \
-                    and k.endswith((".png", ".jpg", ".jpeg", ".bmp")):
-                score = 0 if "bg" in os.path.basename(k).lower() else 1
-                picks.append((score, k))
-        if archive:
-            for k in archive.entries:
-                if k.startswith("graphics/pictures/") and "title" in k \
-                        and k.endswith((".png", ".jpg", ".jpeg", ".bmp")):
-                    score = 0 if "bg" in os.path.basename(k).lower() else 1
-                    picks.append((score, "\x00" + k))
-        if picks:
-            picks.sort()
-            c = picks[0][1]
-            if c.startswith("\x00"):
-                main = archive.read(c[1:])
-            else:
-                main = src.read(src.files[c])
-    return main, overlay
+    # 第 3 级：自定义标题脚本明确指定了背景图路径时用它（标 .guess，首次实机运行会再抓升级）
+    bg = pick_custom_background(src, archive)
+    if bg:
+        if not overlay and t2:
+            overlay = extract_by_name(src, archive, "Graphics/Titles2", t2)
+        return bg, overlay, "low"
+    # 静态确实没有现成标题图：如实返回 none，由第四级游戏内实机抓标题画面兜底
+    return None, None, "none"
 
 
 def find_title(source_path):
-    """打开游戏（文件夹或 zip），返回 (main_bytes, overlay_bytes|None)。"""
+    """打开游戏（文件夹或 zip），返回 (main_bytes, overlay_bytes|None, conf)。"""
     src = Source(source_path)
     arc_file = None
     archive = None
@@ -626,7 +994,16 @@ def find_title(source_path):
                 archive = None
         sysdata = load_system_data(src, archive)
         tnames = parse_title_names(sysdata) if sysdata else {}
-        return pick_title_images(src, archive, tnames)
+        rg = 3
+        if engine_probe is not None:
+            ini = ""
+            iref = src.find("game.ini")
+            if iref:
+                ini = engine_probe.decode_ini(src.read(iref))
+            eres = engine_probe.probe(list(src.files.keys()), ini)
+            if eres.get("rg") in (1, 2, 3):
+                rg = eres["rg"]
+        return pick_title_images(src, archive, tnames, rg)
     finally:
         if arc_file:
             try:
@@ -690,13 +1067,45 @@ def fallback_dst(stem):
     return os.path.join(box, stem + ".png")
 
 
+def compose_snap(in_png, out_png):
+    """把游戏内补丁抓取的原始截图合成为标准 320×448 封面并清掉 .guess 标记。"""
+    if not init_sdl():
+        print("SDL2_image unavailable for --compose-snap", file=sys.stderr)
+        return 1
+    try:
+        with open(in_png, "rb") as f:
+            data = f.read()
+    except OSError:
+        return 1
+    main_surf = load_surface(data)
+    if not main_surf:
+        return 1
+    try:
+        buf = build_cover(main_surf, None)
+    finally:
+        _sdl.SDL_FreeSurface(main_surf)
+    if not buf:
+        return 1
+    os.makedirs(os.path.dirname(out_png), exist_ok=True)
+    write_png(out_png, buf)
+    guess_mark = out_png + ".guess"
+    if os.path.exists(guess_mark):
+        try:
+            os.unlink(guess_mark)
+        except OSError:
+            pass
+    print("composed:", out_png)
+    return 0
+
+
 def process(stem, path, root, force, dry):
     dst = cover_dst(root, stem)
+    # 已有高置信封面（手动放的或实机抓图生成的）不覆盖；只有缺封面或低置信封面且 force 时重做
     if not force and os.path.isfile(dst):
         return "skip"
     if dry:
         return "would"
-    main_b, overlay_b = find_title(path)
+    main_b, overlay_b, conf = find_title(path)
     if not main_b:
         return "none"
     main_surf = load_surface(main_b)
@@ -714,9 +1123,20 @@ def process(stem, path, root, force, dry):
     try:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         write_png(dst, buf)
+        target = dst
     except OSError:
-        write_png(fallback_dst(stem), buf)
-    return "made"
+        target = fallback_dst(stem)
+        write_png(target, buf)
+    guess_mark = target + ".guess"
+    try:
+        if conf == "low":
+            with open(guess_mark, "w") as f:
+                f.write("low-confidence background guess; replaced on first title capture\n")
+        elif os.path.exists(guess_mark):
+            os.unlink(guess_mark)
+    except OSError:
+        pass
+    return "made" if conf == "high" else "made-low"
 
 
 POINTER_EXT = ".rgssdir"
@@ -747,6 +1167,11 @@ def ensure_pointer(root, stem, path):
 
 def main():
     args = sys.argv[1:]
+    if "--compose-snap" in args:
+        i = args.index("--compose-snap")
+        if len(args) < i + 3:
+            return 2
+        return compose_snap(args[i + 1], args[i + 2])
     force = "--force" in args
     dry = "--dry-run" in args
 
@@ -764,7 +1189,7 @@ def main():
         print("SDL2_image unavailable", file=sys.stderr)
         return 1
 
-    made = skipped = would = failed = notitle = 0
+    made = made_low = skipped = would = failed = notitle = 0
     for root, stem, path in sorted(games, key=lambda g: g[1]):
         try:
             r = process(stem, path, root, force, dry)
@@ -775,6 +1200,9 @@ def main():
         if r == "made":
             made += 1
             print("made:", stem + ".png")
+        elif r == "made-low":
+            made_low += 1
+            print("made-guess:", stem + ".png")
         elif r == "skip":
             skipped += 1
         elif r == "none":
@@ -786,8 +1214,8 @@ def main():
         else:
             would += 1
             print("would:", stem + ".png")
-    print("done: made=%d skipped=%d no-title=%d would=%d failed=%d" %
-          (made, skipped, notitle, would, failed))
+    print("done: made=%d made-low=%d skipped=%d no-title=%d would=%d failed=%d" %
+          (made, made_low, skipped, notitle, would, failed))
     return 0
 
 

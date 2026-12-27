@@ -2,6 +2,27 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.1] - 2026-12-28
+
+### 双屏启动器：中英双语、首次选语言、封面与简介库补全
+
+- **首次安装选语言 + 英文界面**：参考 EasyRPG，在 `settings.json` 尚无 `language` 字段时，首次打开启动器弹出双屏语言选择页（中文 / English），选完持久化到 `settings.json` 不再弹；`DEFAULT_SETTINGS` 新增 `language`（默认 `zh`），设置页新增第 1 行「语言 / Language」（共 8 行，行布局与触摸坐标同步重排），支持中英文界面、详情标签、底部键位条与全部状态提示即时切换。
+- **触摸映射修复**：底部键位条触摸由中文 label 查表改为按键位常量（`A/Y/X/B/START`）映射，切换英文后触摸不失效；首次语言页支持方向键与触摸选择，B/F 等键在语言页不退出。
+- **封面四级兜底链 + 引擎精确识别 + 内置简介库**：
+  - 封面：标准标题图提取（`auto-cover.py`）→ 扩展图集 → 自定义兜底 → 第四级运行时标题抓图（新增 `patches/005-title-cover.rb` 在标题画面稳定时自动截图，退出后 `auto-cover.py --compose-snap` 合成 320×448 封面），不覆盖已有正式封面。
+  - 引擎：新增 `bin/engine_probe.py`，综合 `Game.ini`、档案头与脚本特征识别 RGSS1/2/3 与非标引擎。
+  - 简介：随包附带 `assets/gameinfo.json`（精选中文简介 + 用户自定义覆盖层 `games`）与 `assets/rmdb.json`（1828 款索引大库），四级优先级精确匹配并显示来源标签。
+- **启动器交互细节**：L/R 翻页首尾循环相连；F 键在启动器内忽略防误触退出；列表页 B 键 0.6 秒内连按两次退出；修复桥接切换时黑屏与 DRM/KMSDRM 交接返回循环问题。
+- 官方打包脚本 `packaging/build-package.sh` 补上 `assets/` 简介库文件拷贝；启动器左上角版本号改为读取包内 `VERSION` 文件。
+
+### 游戏内体验与兼容性修复
+
+- **按住 R2 固定 4x 快进**：新增 `patches/004-r2-fast-forward.rb` 与 `bin/pocketrm-hotkeys.py` 联动，按住 R2 提速到 4x 并在右上角显示 `▶▶ 4x` 角标（`fixedFramerate=0` / `vsync=false` 由启动器写入 `mkxp.json`），松开恢复原帧率，音乐不变调；最终方案为直接按 R2，放弃早期 L2+R2 组合方案。
+- **游戏内音量 OSD**：新增 `patches/003-volume-osd.rb`，游戏运行时监听系统 `/run/banana/osd`，按物理音量键在游戏画面上叠出系统风格音量条（2.5 秒隐藏）。
+- **热键守护**：新增自研 `bin/pocketrm-hotkeys.py` 替代系统 `gw-hotkeys`，单按 F 或 L2 不再强退游戏（只有 F+Start 同时按住退出且退出码归 0 不弹崩溃提示）；按 `eventN` 数字序枚举并 `select` 同时监听多个 joypad evdev 节点，修复误选 `event10` 漏听手柄。
+- **场景与 Win32API 兼容**：新增 `patches/002-viewport-dispose.rb` 清理未释放视口；扩充 `patches/000-win32-stub.rb` 桩并修复 `mkxp.json` 相对路径合并，修复 Fanastasis（user32 假全屏桩）等游戏闪退/启动失败，并为 INI 读写提供纯 Ruby 真实实现（音量键读取默认值返回 100 而非 0），修复 King Exit 启动报错与整局无声问题。
+- **启动脚本健壮性**：`launch-game.sh` 在无 `settings.json` 时也默认启用最近邻缩放与存档自动备份；RTP 目录校验 `Graphics` 下非空以跳过空壳目录；启动前清理 `$SAVE/patches/*.rb` 旧残留；中文字体缺失兜底与 `Font/` 单数目录自动挂载；内置运行时含 SDL_ttf 优先选 `(3,1)` Windows Unicode cmap 修复（`0.2.13` 起），修复中文对话标点方块问题。
+
 ## [0.3.0] - 2026-12-27
 
 ### 双屏启动器：商店磁贴打开游戏墙

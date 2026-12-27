@@ -14,16 +14,25 @@
 """
 import argparse
 import ctypes
+import glob
 import hashlib
 import json
 import os
 import re
+import signal
 import struct
 import subprocess
 import sys
 import time
+import unicodedata
 import zipfile
 import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import engine_probe
+except Exception:
+    engine_probe = None
 
 W, H = 640, 480
 FONT_PATH = "/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf"
@@ -77,6 +86,8 @@ class SDL_Surface(ctypes.Structure):
                 ("pixels", ctypes.c_void_p)]
 
 
+from collections import OrderedDict
+_SURF_CACHE = OrderedDict()
 _sdl = ctypes.CDLL("libSDL2-2.0.so.0")
 try:
     _img = ctypes.CDLL("libSDL2_image-2.0.so.0")
@@ -85,6 +96,8 @@ except OSError:
 _ttf = ctypes.CDLL("libSDL2_ttf-2.0.so.0")
 
 _sdl.SDL_Init.argtypes = [ctypes.c_uint32]
+_sdl.SDL_PollEvent.argtypes = [ctypes.c_void_p]
+_sdl.SDL_PollEvent.restype = ctypes.c_int
 _sdl.SDL_CreateRGBSurface.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_int,
                                       ctypes.c_int, ctypes.c_uint32, ctypes.c_uint32,
                                       ctypes.c_uint32, ctypes.c_uint32]
@@ -115,6 +128,10 @@ SDL_INIT_VIDEO = 0x00000020
 SDL_INIT_JOYSTICK = 0x00000200
 SDL_INIT_GAMECONTROLLER = 0x00002000
 ABGR8888 = 0x16762004  # 内存字节序 R,G,B,A，与桥接 SHM 的 RGBA8888 一致
+# 必须显式声明：缺了 restype，ctypes 会把 64 位指针按 int 截断，写帧时直接段错误
+_sdl.SDL_ConvertSurfaceFormat.restype = ctypes.c_void_p
+_sdl.SDL_ConvertSurfaceFormat.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
+                                          ctypes.c_uint32]
 
 # 双屏桥接模式下 SDL 不直接开窗：内存里画，帧推给 /dev/shm 由桥接上屏。
 # 手柄（方向键/A/Y/X/B/START）走 SDL_JOYSTICK，和 mkxp-z 用的是同一套。
@@ -147,6 +164,7 @@ class Canvas:
 
     _fonts = {}
     _textsurf = {}
+    _checker = {}
 
     def __init__(self, w=W, h=H):
         self.w, self.h = w, h
@@ -182,16 +200,23 @@ class Canvas:
         self.rect(x + w - width, y, width, h, color)
 
     def checker(self, x, y, w, h, s=4):
-        self.rect(x, y, w, h, BG)
-        yy = y
-        row = 0
-        while yy < y + h:
-            xx = x + (s if row % 2 == 0 else 0)
-            while xx < x + w:
-                self.rect(xx, yy, min(s, x + w - xx), min(s, y + h - yy), BG2)
-                xx += s * 2
-            yy += s
-            row += 1
+        """棋盘底纹：只生成一次缓存 surface，之后整块 Blit（原逐格 rect 每屏约 1.2 万次 ctypes 调用）。"""
+        key = (int(w), int(h), int(s))
+        pat = Canvas._checker.get(key)
+        if pat is None:
+            pat = Canvas(int(w), int(h))
+            ww, hh = int(w), int(h)
+            yy = 0
+            row = 0
+            while yy < hh:
+                xx = (s if row % 2 == 0 else 0)
+                while xx < ww:
+                    pat.rect(xx, yy, min(s, ww - xx), min(s, hh - yy), BG2)
+                    xx += s * 2
+                yy += s
+                row += 1
+            Canvas._checker[key] = pat
+        _sdl.SDL_UpperBlit(pat.s, None, self.s, ctypes.byref(sdl_rect(x, y, int(w), int(h))))
 
     def text_size(self, s, size=12):
         wo = ctypes.c_int(0)
@@ -211,6 +236,8 @@ class Canvas:
                 self.font(size), s.encode("utf-8"),
                 SDL_Color(color[0], color[1], color[2], 255))
             Canvas._textsurf[key] = ts
+            if len(Canvas._textsurf) > 512:
+                Canvas._textsurf.pop(next(iter(Canvas._textsurf)))
         r = sdl_rect(x, y, 0, 0)
         _sdl.SDL_UpperBlit(ts, None, self.s, ctypes.byref(r))
         return self.text_size(s, size)[0]
@@ -249,12 +276,25 @@ class Canvas:
         return lines
 
     def image(self, path, x, y, w, h, mode="fit"):
-        """贴图；mode=fit 等比缩放居中，fill 等比铺满并裁剪居。"""
+        """贴图；mode=fit 等比缩放居中，fill 等比铺满并裁剪居。带小 LRU 缓存避免重绘反复解码 PNG。"""
         if not path or not os.path.isfile(path) or _img is None:
             return False
-        src = _img.IMG_Load(path.encode())
-        if not src:
-            return False
+        try:
+            st = os.stat(path)
+            key = (path, int(st.st_mtime), st.st_size)
+        except OSError:
+            key = (path, 0, 0)
+        src = _SURF_CACHE.get(key)
+        if src:
+            _SURF_CACHE.move_to_end(key)
+        else:
+            src = _img.IMG_Load(path.encode())
+            if not src:
+                return False
+            _SURF_CACHE[key] = src
+            while len(_SURF_CACHE) > 24:
+                _, old = _SURF_CACHE.popitem(last=False)
+                _sdl.SDL_FreeSurface(old)
         ss = ctypes.cast(src, ctypes.POINTER(SDL_Surface)).contents
         sw, sh = ss.w, ss.h
         if sw <= 0 or sh <= 0:
@@ -272,7 +312,6 @@ class Canvas:
             sr = sdl_rect((dw - w) // 2, (dh - h) // 2, int(w), int(h))
             _sdl.SDL_UpperBlitScaled(src, ctypes.byref(sr), self.s,
                                      ctypes.byref(sdl_rect(x, y, w, h)))
-        _sdl.SDL_FreeSurface(src)
         return True
 
     # ---- 输出 ----
@@ -295,7 +334,9 @@ class Canvas:
 
 
 # ---------------- 双屏输出（复用系统里的 DRM 桥接） ----------------
-BRIDGE_BIN = "/data/store/apps/easyrpg/bin/easyrpg-app-bridge"
+BRIDGE_BIN = (os.environ.get("PKRM_BRIDGE_BIN")
+              or "/data/store/apps/easyrpg/bin/easyrpg-app-bridge")
+BRIDGE_WRAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pkm-bridge-wrap")
 BRIDGE_PID = "/run/banana/pocketrm-app-bridge.pid"
 BRIDGE_LOG = "/tmp/pocketrm-app-bridge.log"
 SHM_TOP = "/dev/shm/easyrpg-app-top"
@@ -371,11 +412,17 @@ class Bridge:
         self.top = None
         self.bottom = None
         self.pid = 0
+        self.proc = None
 
     def _alive(self):
+        if self.proc is not None:
+            return self.proc.poll() is None
         if not self.pid:
             return False
         try:
+            with open("/proc/%d/stat" % self.pid) as fh:
+                if fh.read().rsplit(")", 1)[1].strip().startswith("Z"):
+                    return False
             os.kill(self.pid, 0)
             return True
         except OSError:
@@ -385,17 +432,48 @@ class Bridge:
         if not os.path.isfile(BRIDGE_BIN):
             print("pocketrm: 缺少双屏桥接 %s" % BRIDGE_BIN, file=sys.stderr)
             return False
-        self.top = ShmCanvas(SHM_TOP)
-        self.bottom = ShmCanvas(SHM_BOTTOM)
-        # 先铺黑，避免桥接起来瞬间闪上一帧旧画面
-        black = bytes(FRAME)
-        self.top.present(black)
-        self.bottom.present(black)
-        log = open(BRIDGE_LOG, "ab")
-        p = subprocess.Popen([BRIDGE_BIN], stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=log, close_fds=True,
-                             start_new_session=True)
-        log.close()
+        self.stop()  # 先停掉本实例旧桥接并回收僵尸，再建新 SHM
+        # 清理上次异常残留的 pid 文件中的桥接（仅限确认为桥接命令行的进程，避免误杀复用 PID）
+        try:
+            old_pid = int(open(BRIDGE_PID).read().strip())
+            cmdline = open("/proc/%d/cmdline" % old_pid, "rb").read().decode("utf-8", "replace")
+            if old_pid != os.getpid() and ("easyrpg-app-bridge" in cmdline or "mock_bridge" in cmdline):
+                os.kill(old_pid, 15)
+                time.sleep(0.1)
+        except (OSError, ValueError):
+            pass
+        try:
+            for f in (SHM_TOP, SHM_BOTTOM):
+                try:
+                    os.unlink(f)
+                except OSError:
+                    pass
+            self.top = ShmCanvas(SHM_TOP)
+            self.bottom = ShmCanvas(SHM_BOTTOM)
+            # 先铺黑，避免桥接起来瞬间闪上一帧旧画面
+            black = bytes(FRAME)
+            self.top.present(black)
+            self.bottom.present(black)
+            log = open(BRIDGE_LOG, "ab")
+            try:
+                # 经纯 C 静态小壳启动：内核 PDEATHSIG 保证 picker 死亡时桥接必被杀，fork 与 exec 间零 Python 代码
+                if os.path.isfile(BRIDGE_WRAP):
+                    try:
+                        os.chmod(BRIDGE_WRAP, 0o755)
+                    except OSError:
+                        pass
+                    argv = [BRIDGE_WRAP, BRIDGE_BIN]
+                else:
+                    argv = [BRIDGE_BIN]
+                p = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                     stdout=log, stderr=log, close_fds=True)
+            finally:
+                log.close()
+        except OSError as exc:
+            print("pocketrm: 启动桥接失败 %s: %s" % (BRIDGE_BIN, exc), file=sys.stderr)
+            self.stop()
+            return False
+        self.proc = p
         self.pid = p.pid
         try:
             with open(BRIDGE_PID, "w") as fh:
@@ -407,11 +485,13 @@ class Bridge:
             if p.poll() is not None:
                 print("pocketrm: 桥接退出 rc=%s，见 %s" % (p.returncode, BRIDGE_LOG),
                       file=sys.stderr)
+                self.stop()
                 return False
             if self.top.ready() and self.bottom.ready():
                 return True
             time.sleep(0.05)
         print("pocketrm: 桥接就绪超时，见 %s" % BRIDGE_LOG, file=sys.stderr)
+        self.stop()
         return False
 
     def present(self, top_canvas, bottom_canvas):
@@ -426,21 +506,55 @@ class Bridge:
         return self.bottom.touch() if self.bottom else None
 
     def stop(self):
-        if self._alive():
+        # 同时给包装进程 pkm-bridge-wrap 和真正的桥接子进程 easyrpg-app-bridge 发信号：
+        # 只杀外层包装 pid 时，bridge 子进程可能晚半拍才退出，导致 mkxp-z 建窗时 DRM 仍未完全释放。
+        pids = set()
+        if self.pid:
+            pids.add(self.pid)
+        try:
+            pidf = int(open(BRIDGE_PID).read().strip())
+            pids.add(pidf)
+        except Exception:
+            pass
+        for p in glob.glob("/proc/[0-9]*/stat"):
             try:
-                os.kill(self.pid, 15)
+                parts = open(p).read().rsplit(")", 1)[1].split()
+                ppid = int(parts[1])  # state 是 parts[0]，ppid 是 parts[1]
+                pid = int(p.split("/")[2])
+                if self.pid and ppid == self.pid:
+                    pids.add(pid)
+            except Exception:
+                continue
+
+        def _pid_alive_or_zombie(pid):
+            try:
+                with open("/proc/%d/stat" % pid) as fh:
+                    st = fh.read().rsplit(")", 1)[1].strip().startswith("Z")
+                    return not st
+            except OSError:
+                return False
+
+        for pid in pids:
+            try:
+                os.kill(pid, 15)
             except OSError:
                 pass
-            for _ in range(60):
-                if not self._alive():
-                    break
-                time.sleep(0.05)
-            if self._alive():
+        deadline = time.monotonic() + 1.2
+        while time.monotonic() < deadline and any(_pid_alive_or_zombie(p) for p in pids):
+            time.sleep(0.05)
+        for pid in pids:
+            if _pid_alive_or_zombie(pid):
                 try:
-                    os.kill(self.pid, 9)
+                    os.kill(pid, 9)
                 except OSError:
                     pass
+        if self.proc is not None:
+            try:
+                self.proc.wait(timeout=2)
+            except Exception:
+                pass
         self.pid = 0
+        self.proc = None
         for c in (self.top, self.bottom):
             if c:
                 c.close()
@@ -450,6 +564,8 @@ class Bridge:
                 os.unlink(f)
             except OSError:
                 pass
+        # 给内核 DRM master 释放留一拍缓冲，再让 mkxp-z 去抢卡
+        time.sleep(0.2)
 
 
 def _write_png(path, w, h, rgb_bytes):
@@ -578,12 +694,15 @@ def _ini_get(text, key):
 
 
 def rgss_version(names, ini_text=""):
+    """兼容旧调用的包装：返回 RGSS 版本 1/2/3，识别不出返回 0（不再默认 3）。"""
+    if engine_probe is not None:
+        return engine_probe.probe(names, ini_text).get("rg", 0)
     lib = _ini_get(ini_text, "Library").lower()
-    if "rgss300" in lib or "rgss301" in lib:
+    if "rgss3" in lib:
         return 3
-    if "rgss202" in lib or "rgss200" in lib:
+    if "rgss2" in lib:
         return 2
-    if "rgss104" in lib or "rgss102" in lib:
+    if "rgss1" in lib:
         return 1
     low = [n.lower() for n in names]
     if "game.rgss3a" in low:
@@ -592,7 +711,7 @@ def rgss_version(names, ini_text=""):
         return 2
     if "game.rgssad" in low:
         return 1
-    return 3
+    return 0
 
 
 def size_of(path):
@@ -630,29 +749,120 @@ def cache_dir_for(path):
         path.encode("utf-8", "replace")).hexdigest()[:12]
 
 
-def save_stats(title):
-    for root in SAVE_ROOT, "/data/roms/savestates/rpgss":
-        d = os.path.join(root, title, "data")
-        if os.path.isdir(d):
-            files = [f for f in os.listdir(d)
-                     if f.lower().startswith("save") or f.lower().endswith((".rvdata2", ".rxdata", ".rvdata"))]
-            last = 0
-            for f in files:
-                try:
-                    last = max(last, os.path.getmtime(os.path.join(d, f)))
-                except OSError:
-                    pass
-            return len(files), last, d
-    return 0, 0, ""
+# 非游戏进度存档的文件名黑名单（配置/音量/记录/全局CG开关等），实测掌机上会出现
+# Volume.rvdata2(12B)、Record.rvdata2(4B)、savec.rvdata(875B) 等非槽位文件。
+_SAVE_BLACKLIST = ("config", "volume", "record", "savec", "keyconfig",
+                   "setting", "sysdata", "system", "scripts", "keyboard")
+
+
+def game_save_id(stem):
+    """与 launch-game.sh 第 90 行完全一致的 ID 清洗规则。"""
+    s = re.sub(r"[^\w.-]+", "_", stem or "", flags=re.UNICODE).strip("._-")
+    return s or "pocketrm-game"
+
+
+def _is_valid_save_file(path, fn):
+    fl = fn.lower()
+    if not fl.endswith((".rvdata2", ".rvdata", ".rxdata")):
+        return None
+    stem = fl.rsplit(".", 1)[0]
+    if any(b in stem for b in _SAVE_BLACKLIST):
+        return None
+    try:
+        if not os.path.isfile(path):
+            return None
+        st = os.stat(path)
+        if st.st_size < 64:
+            return None
+        with open(path, "rb") as f:
+            if f.read(2) != b"\x04\x08":
+                return None
+        return st
+    except OSError:
+        return None
+
+
+def save_dirs_for(g):
+    """游戏存档实际所在的候选目录（按优先级排列）。
+    实测掌机：mkxp-z 以 gameFolder 为工作目录，RGSS 存档直接写在该目录顶层
+    （zip 游戏即解包缓存目录 /data/roms/rpgss/.pocketrm-cache/<md5>，切勿扫它的 Data/ 子目录，
+    里面是 Actors.rvdata2 等数据库！）；另外兼容 XDG_DATA_HOME($SAVE/data) 顶层。
+    """
+    dirs = []
+    kind = g.get("kind")
+    path = g.get("path") or ""
+    if kind == "zip":
+        dirs.append(cache_dir_for(path))
+    elif kind == "folder" and path:
+        dirs.append(path)
+        sdir = os.path.join(path, "Save")
+        if os.path.isdir(sdir):
+            dirs.append(sdir)
+    sid = game_save_id(g.get("stem") or os.path.splitext(os.path.basename(path))[0])
+    for root in (SAVE_ROOT, "/data/roms/savestates/rpgss"):
+        dirs.append(os.path.join(root, sid, "data"))
+    return dirs
+
+
+def save_stats_for(g):
+    """返回 (有效存档个数, 最近存档 mtime, 主存档目录)。只统计顶层槽位文件，不递归数据库目录。"""
+    seen_inodes = set()
+    count = 0
+    last = 0
+    dir_counts = {}
+    for d in save_dirs_for(g):
+        if not os.path.isdir(d):
+            continue
+        try:
+            fns = os.listdir(d)
+        except OSError:
+            continue
+        for fn in fns:
+            p = os.path.join(d, fn)
+            st = _is_valid_save_file(p, fn)
+            if st is None:
+                continue
+            ino_key = (st.st_dev, st.st_ino)
+            if ino_key in seen_inodes:
+                continue
+            seen_inodes.add(ino_key)
+            count += 1
+            if st.st_mtime > last:
+                last = st.st_mtime
+            dir_counts[d] = dir_counts.get(d, 0) + 1
+    best_dir = max(dir_counts.items(), key=lambda kv: kv[1])[0] if dir_counts else ""
+    return count, int(last) if last else 0, best_dir
 
 
 def rtp_state(rgss):
+    """检查 RTP 是否真正可用：Graphics 目录必须存在且非空（卡1 _rtp 下有只有空壳子目录的假 RTP）。"""
+    if rgss not in (1, 2, 3):
+        return False, ""
     name = {1: "XP", 2: "VX", 3: "VXAce"}[rgss]
     for root in ("/run/sd2/roms/rpgss/_rtp", "/data/roms/rpgss/_rtp"):
         d = os.path.join(root, name)
-        if os.path.isdir(d):
-            return True, d
+        gdir = os.path.join(d, "Graphics")
+        if os.path.isdir(gdir):
+            try:
+                if os.listdir(gdir):
+                    return True, d
+            except OSError:
+                pass
     return False, ""
+
+
+def _shallow_names(path, top_names):
+    """收集目录游戏顶层文件名 + Data/www/js 下的文件名（小写，供引擎识别；避免遍历上千张素材）。"""
+    out = list(top_names)
+    for sub in ("Data", "data", "www", "js"):
+        sp = os.path.join(path, sub)
+        if os.path.isdir(sp):
+            try:
+                for f in os.listdir(sp):
+                    out.append(sub + "/" + f.lower())
+            except OSError:
+                pass
+    return [n.lower() for n in out]
 
 
 def scan():
@@ -671,27 +881,29 @@ def scan():
             if os.path.isdir(path):
                 if name.endswith(".rgssdir"):
                     continue
-                low = [f.lower() for f in os.listdir(path)]
-                kind = "folder" if any(m in low for m in MARKERS) else None
+                raw_top = os.listdir(path)
+                low_basenames = [f.lower() for f in raw_top]
+                kind = "folder" if any(m in low_basenames for m in MARKERS) else None
                 if kind:
-                    names = low
-                    p = os.path.join(path, "Game.ini")
-                    if os.path.isfile(p):
-                        try:
-                            ini = _decode(open(p, "rb").read())
-                        except OSError:
-                            ini = ""
+                    names = _shallow_names(path, raw_top)
+                    for ini_fn in ("Game.ini", "game.ini"):
+                        p = os.path.join(path, ini_fn)
+                        if os.path.isfile(p):
+                            try:
+                                ini = _decode(open(p, "rb").read())
+                            except OSError:
+                                ini = ""
+                            break
                     title = clean_title(_ini_get(ini, "Title")) or name
             elif name.lower().endswith(".zip"):
                 kind = "zip"
                 try:
                     with zipfile.ZipFile(path) as z:
-                        low = [i.filename.split("/")[-1].lower() for i in z.infolist()]
-                        if any(m in low for m in MARKERS):
-                            names = low
+                        names = [i.filename.replace("\\", "/").lower() for i in z.infolist() if not i.is_dir()]
+                        if any(n.rsplit("/", 1)[-1] in MARKERS for n in names):
                             cands = [i for i in z.infolist()
-                                     if i.filename.lower().endswith("game.ini")]
-                            cands.sort(key=lambda i: i.filename.count("/"))
+                                     if i.filename.lower().endswith("game.ini") and not i.is_dir()]
+                            cands.sort(key=lambda i: (not i.filename.lower().endswith("/game.ini"), i.filename.count("/")))
                             if cands:
                                 ini = _decode(z.read(cands[0]))
                         else:
@@ -701,21 +913,55 @@ def scan():
                 title = clean_title(_ini_get(ini, "Title")) or name[:-4]
             if not kind:
                 continue
-            rg = rgss_version(names, ini)
+            if engine_probe is not None:
+                eres = engine_probe.probe(names, ini)
+            else:
+                rg0 = rgss_version(names, ini)
+                eres = {"rg": rg0, "key": {1: "XP", 2: "VX", 3: "VXAce"}.get(rg0, ""),
+                        "label": {1: "RPG Maker XP · RGSS1", 2: "RPG Maker VX · RGSS2",
+                                  3: "RPG Maker VX Ace · RGSS3"}.get(rg0, "未知引擎"),
+                        "evidence": "基础特征识别"}
+            rg = eres["rg"]
             size = size_of(path)
-            scount, slast, sdir = save_stats(title)
-            ok, rtpdir = rtp_state(rg)
-            games.append({
+            stem = name[:-4] if kind == "zip" else name
+            g = {
                 "path": path, "kind": kind, "card": card, "title": title,
-                "stem": name[:-4] if kind == "zip" else name,
-                "rgss": rg, "size": size,
-                "cover": cover_for(name[:-4] if kind == "zip" else name),
+                "stem": stem,
+                "rgss": rg, "engine_label": eres["label"], "engine_key": eres["key"],
+                "engine_evidence": eres["evidence"], "size": size,
+                "cover": cover_for(stem),
                 "cache": cache_dir_for(path),
-                "rtp": ok, "rtp_dir": rtpdir,
-                "saves": scount, "save_last": slast, "save_dir": sdir,
-                "mtime": int(os.path.getmtime(path)),
-            })
+                "rtp": False, "rtp_dir": "",
+            }
+            ok, rtpdir = rtp_state(rg)
+            g["rtp"], g["rtp_dir"] = ok, rtpdir
+            scount, slast, sdir = save_stats_for(g)
+            g["saves"], g["save_last"], g["save_dir"] = scount, slast, sdir
+            g["mtime"] = int(os.path.getmtime(path))
+            games.append(g)
     return games
+
+
+def current_sig():
+    """游戏目录顶层条目签名（路径/大小/修改时间）：增删或替换同名 zip 后签名改变触发重扫。"""
+    items = []
+    for root in ROOTS:
+        if not os.path.isdir(root):
+            continue
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            if name.startswith(".") or name in ("media", "_rtp") or name.endswith(".rgssdir"):
+                continue
+            p = os.path.join(root, name)
+            try:
+                st = os.stat(p)
+                items.append((p, int(st.st_mtime), st.st_size))
+            except OSError:
+                pass
+    return hashlib.md5(repr(items).encode("utf-8", "replace")).hexdigest()
 
 
 def load_index():
@@ -728,19 +974,57 @@ def load_index():
 
 def build_index():
     games = scan()
-    return {"version": 1, "scanned_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    return {"version": 2, "scanned_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "games": games}
 
 
+def refresh_game_fields(g):
+    """轻量刷新单个游戏的动态字段（封面、存档数、最近存档时间），返回是否有变化。"""
+    changed = False
+    stem = g.get("stem") or os.path.splitext(os.path.basename(g.get("path", "")))[0]
+    old_cov = g.get("cover") or ""
+    new_cov = cover_for(stem)
+    if old_cov != new_cov or (old_cov and not os.path.isfile(old_cov)):
+        g["cover"] = new_cov
+        changed = True
+    sc, sl, sd = save_stats_for(g)
+    if (sc, sl) != (g.get("saves"), g.get("save_last")):
+        g["saves"], g["save_last"], g["save_dir"] = sc, sl, sd
+        changed = True
+    return changed
+
+
 # ---------------- 排版 ----------------
-ENGINE = {1: "RGSS1 · RPG Maker XP", 2: "RGSS2 · RPG Maker VX", 3: "RGSS3 · RPG Maker VX Ace"}
+ENGINE = {1: "RPG Maker XP · RGSS1", 2: "RPG Maker VX · RGSS2", 3: "RPG Maker VX Ace · RGSS3"}
 CARD = {1: "卡1", 2: "卡2"}
+
+# 界面语言：zh / en；运行时由 load_settings() 与设置页切换同步更新
+_CUR_LANG = "zh"
+
+
+def set_cur_lang(lang):
+    global _CUR_LANG
+    _CUR_LANG = "en" if lang == "en" else "zh"
+
+
+def tr(zh, en):
+    return zh if _CUR_LANG == "zh" else en
+
+
+def card_label(cid):
+    return tr("卡%d", "Card %d") % cid
+
+
+def filter_labels():
+    return [tr("全部", "All"), tr("卡1", "Card 1"), tr("卡2", "Card 2")]
+
+
 COLS, ROWS = 4, 2
 CELL_W, CELL_H, GAP, MARGIN = 150, 196, 6, 10
 COVER_H = 140
 
 
-def top_screen(games, sel=0, page=1):
+def top_screen(games, sel=0, page=1, filt=0):
     c = Canvas()
     c.checker(0, 0, W, H)
     # 顶栏
@@ -748,8 +1032,8 @@ def top_screen(games, sel=0, page=1):
     c.rect(0, 39, W, 1, LINE)
     c.frame(10, 8, 132, 24, ACC, 2)
     c.text(18, 13, "PocketRM", 12, ACC)
-    c.text(96, 14, "v0.3.0", 12, DIM)
-    chips = [("全部", True), ("卡1", False), ("卡2", False), ("最近", False)]
+    c.text(96, 14, "v" + APP_VERSION, 12, DIM)
+    chips = [(lb, i == filt) for i, lb in enumerate(filter_labels())]
     x = 156
     for label, on in chips:
         w = c.text_size(label, 12)[0] + 20
@@ -757,7 +1041,7 @@ def top_screen(games, sel=0, page=1):
         c.frame(x, 9, w, 22, ACC if on else LINE, 1)
         c.text_center(x + w // 2, 14, label, 12, ACC if on else DIM)
         x += w + 6
-    c.text_right(W - 12, 14, "%d 个游戏" % len(games), 12, DIM)
+    c.text_right(W - 12, 14, tr("%d 个游戏", "%d games") % len(games), 12, DIM)
 
     per = COLS * ROWS
     start = (page - 1) * per
@@ -776,14 +1060,14 @@ def top_screen(games, sel=0, page=1):
             c.image(g["cover"], x0 + (CELL_W - cw) // 2, y0, cw, COVER_H, "fit")
         else:
             c.rect(x0, y0, CELL_W, COVER_H, (26, 30, 34))
-            c.text_center(x0 + CELL_W // 2, y0 + COVER_H // 2 - 14, "缺封面", 12, FAINT)
-            c.text_center(x0 + CELL_W // 2, y0 + COVER_H // 2 + 4, "启动时生成", 12, FAINT)
+            c.text_center(x0 + CELL_W // 2, y0 + COVER_H // 2 - 14, tr("缺封面", "No Cover"), 12, FAINT)
+            c.text_center(x0 + CELL_W // 2, y0 + COVER_H // 2 + 4, tr("启动时生成", "Auto on launch"), 12, FAINT)
         c.text(x0 + 7, y0 + COVER_H + 10,
                c.ellipsis(g["title"], CELL_W - 14, 12), 12, ACC if is_sel else TXT)
-        meta = "%s · %s" % (CARD[g["card"]], human(g["size"]))
+        meta = "%s · %s" % (card_label(g["card"]), human(g["size"]))
         c.text(x0 + 7, y0 + COVER_H + 32, meta, 12, DIM)
         if g["saves"]:
-            c.text_right(x0 + CELL_W - 6, y0 + COVER_H + 32, "%d档" % g["saves"], 12, FAINT)
+            c.text_right(x0 + CELL_W - 6, y0 + COVER_H + 32, tr("%d档", "%d sv") % g["saves"], 12, FAINT)
         if is_sel:
             c.frame(x0 - 1, y0 - 1, CELL_W + 2, CELL_H + 2, ACC, 2)
             for cx, cy, dx, dy in ((x0 - 1, y0 - 1, 1, 1), (x0 + CELL_W + 1, y0 - 1, -1, 1),
@@ -799,25 +1083,184 @@ def top_screen(games, sel=0, page=1):
     for i in range(pages):
         c.rect(x, dy, dw, 6, ACC if i + 1 == page else (60, 66, 72))
         x += dw + 6
-    c.text_right(W - 12, dy - 4, "%d/%d" % (page, pages), 12, DIM)
+    c.text_right(W - 12, dy - 4, tr("L/R 翻页  %d/%d", "L/R Page  %d/%d") % (page, pages), 12, DIM)
     return c
 
 
-def desc_for(g):
-    db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets",
-                      "gameinfo.json")
+def _read_app_version():
     try:
-        with open(db, encoding="utf-8") as fh:
-            entry = json.load(fh).get("games", {}).get(g["title"]) or \
-                json.load(fh).get("games", {}).get(g["stem"])
-        if entry and entry.get("desc"):
-            return entry["desc"], "资料库"
+        vp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "VERSION")
+        v = open(vp, "r", encoding="utf-8").read().strip()
+        return v or "0.3.1"
+    except Exception:
+        return "0.3.1"
+
+
+APP_VERSION = _read_app_version()
+_ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets")
+_DESC_DB_CACHE = {}  # path -> (signature, parsed_obj_or_none, derived_maps)
+
+
+def _load_desc_db(path):
+    """按 mtime+size 缓存简介库 JSON；文件被替换后下次查询自动重载，无需重启启动器。"""
+    try:
+        st = os.stat(path)
+        sig = (int(st.st_mtime), st.st_size)
+    except OSError:
+        return None, None
+    ent = _DESC_DB_CACHE.get(path)
+    if ent and ent[0] == sig:
+        return ent[1], ent[2]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
     except (OSError, ValueError):
-        pass
-    return "暂无简介。可编辑 apps/pocketrm/assets/gameinfo.json 补充，或在游戏包内放 README.txt。", "未收录"
+        data = None
+    derived = None
+    if path.endswith("gameinfo.json") and isinstance(data, dict):
+        entries = data.get("entries") or {}
+        stem_map, title_map, games_nkey = {}, {}, {}
+        for k, v in (data.get("by_stem") or {}).items():
+            stem_map[_nkey(k)] = v
+        for k, v in (data.get("by_title") or {}).items():
+            title_map[_nkey(k)] = v
+        for k in (data.get("games") or {}):
+            nk = _nkey(k)
+            if nk:
+                games_nkey[nk] = k
+        derived = {"entries": entries, "stem_map": stem_map,
+                   "title_map": title_map, "games_nkey": games_nkey}
+    _DESC_DB_CACHE[path] = (sig, data, derived)
+    return data, derived
 
 
-def bottom_screen(games, sel=0, screen="info"):
+def _nkey(s):
+    """与 rmdb 简介库 build_pocketrm.py 完全一致的归一化规则。"""
+    s = unicodedata.normalize("NFKC", s or "").lower()
+    s = re.sub(r"\s*(v|ver\.?|版本?)\s*\d+(\.\d+)*.*$", "", s)
+    s = re.sub(r"\.(exe|zip|rar|7z|iso|js)$", "", s)
+    return re.sub(r"[^0-9a-z\u3040-\u30ff\u4e00-\u9fff]+", "", s)
+
+
+def _strip_junk_title(s):
+    s = s or ""
+    s = re.split(r"(?i)seeacg|更多资源|请访问[:：]|https?://", s, maxsplit=1)[0]
+    return s.strip(" \t-—_:：·")
+
+
+def _desc_candidates(g):
+    stem = g.get("stem") or ""
+    base = os.path.basename(g.get("path") or "")
+    for ext in (".zip", ".rgssdir"):
+        if base.lower().endswith(ext):
+            base = base[:-len(ext)]
+            break
+    title = _strip_junk_title(g.get("title") or "")
+    s_clean = _strip_junk_title(stem)
+    b_clean = _strip_junk_title(base)
+    stem_keys = []
+    all_keys = []
+
+    def push(k, is_stem=False):
+        if len(k) >= 2:
+            if is_stem and k not in stem_keys:
+                stem_keys.append(k)
+            if k not in all_keys:
+                all_keys.append(k)
+
+    for raw in (s_clean, b_clean):
+        push(_nkey(raw), is_stem=True)
+    push(_nkey(title))
+    for raw in (title, s_clean):
+        m = re.sub(r"^\s*(?:\[[^\]]{1,16}\]|【[^】]{1,16}】)\s*", "", raw)
+        if m and m != raw:
+            push(_nkey(m))
+    for raw in (title, s_clean):
+        m = re.sub(r"(简体中文版|繁体中文版|中文汉化版|汉化版|完全版|完整版|重制版|正式版)$", "", raw).strip(" -—_·")
+        if m and m != raw:
+            push(_nkey(m))
+    return stem_keys, all_keys
+
+
+def _gameinfo_entry(gi, derived, ref):
+    entries = derived.get("entries") or {}
+    val = entries.get(ref) if isinstance(ref, str) and ref in entries else ref
+    if isinstance(val, str):
+        e = entries.get(val)
+        val = e if isinstance(e, dict) else {"desc": val}
+    if isinstance(val, dict) and val.get("desc"):
+        return val
+    return None
+
+
+def desc_for(g):
+    gi, gi_der = _load_desc_db(os.path.join(_ASSETS_DIR, "gameinfo.json"))
+    rmdb, _ = _load_desc_db(os.path.join(_ASSETS_DIR, "rmdb.json"))
+    stem_keys, all_keys = _desc_candidates(g)
+    title = g.get("title") or ""
+    stem = g.get("stem") or ""
+
+    def fmt_src(author, year, fallback):
+        author = (author or "").strip()
+        year = (str(year) if year else "").strip()
+        if author and year:
+            return "%s · %s" % (author, year)
+        return author or year or fallback
+
+    # 1) 用户自定义 / 手工覆盖：gameinfo.json 的 games 段（最高优先级）
+    custom_src = tr("自定义简介", "Custom")
+    builtin_src = tr("内置简介", "Built-in")
+    if isinstance(gi, dict) and gi_der:
+        games = gi.get("games") or {}
+        for k in (title, stem):
+            if k in games:
+                e = _gameinfo_entry(gi, gi_der, games[k])
+                if e:
+                    return e["desc"].strip(), fmt_src(e.get("author"), e.get("year"), custom_src)
+        for nk in all_keys:
+            if nk in gi_der["games_nkey"]:
+                e = _gameinfo_entry(gi, gi_der, gi_der["games_nkey"][nk])
+                if e:
+                    return e["desc"].strip(), fmt_src(e.get("author"), e.get("year"), custom_src)
+        # 2) 内置专属补充层：by_stem（区分 BS1/BS2 等近似名） → by_title
+        for nk in stem_keys:
+            if nk in gi_der["stem_map"]:
+                e = _gameinfo_entry(gi, gi_der, gi_der["stem_map"][nk])
+                if e:
+                    return e["desc"].strip(), fmt_src(e.get("author"), e.get("year"), builtin_src)
+        t_nk = _nkey(_strip_junk_title(title))
+        if t_nk in gi_der["title_map"]:
+            e = _gameinfo_entry(gi, gi_der, gi_der["title_map"][t_nk])
+            if e:
+                return e["desc"].strip(), fmt_src(e.get("author"), e.get("year"), builtin_src)
+        # 受控前缀兜底：处理“浅沼小姐想要回家！F5全屏、Shift…”这类标题后附按键说明
+        for k, eid in gi_der["title_map"].items():
+            if len(k) >= 5 and t_nk.startswith(k) and t_nk != k:
+                tail = t_nk[len(k):]
+                if any(w in tail for w in ("f5", "shift", "简体", "汉化", "ver", "版本")) or tail.isdigit():
+                    e = _gameinfo_entry(gi, gi_der, eid)
+                    if e:
+                        return e["desc"].strip(), fmt_src(e.get("author"), e.get("year"), builtin_src)
+
+    # 3) 内置 1828 款大库：rmdb.json（i 索引归一化精确命中，绝不做模糊猜配防止张冠李戴）
+    if isinstance(rmdb, dict):
+        idx = rmdb.get("i") or {}
+        rows = rmdb.get("g") or []
+        for k in all_keys:
+            if k in idx:
+                ri = idx[k]
+                if isinstance(ri, int) and 0 <= ri < len(rows):
+                    row = rows[ri]
+                    if len(row) >= 3 and row[2] and row[2].strip():
+                        author = row[3] if len(row) > 3 else ""
+                        year = row[4] if len(row) > 4 else ""
+                        return row[2].strip(), fmt_src(author, year, tr("RMDB 简介库", "RMDB Library"))
+
+    return tr("暂无简介。可编辑 apps/pocketrm/assets/gameinfo.json 补充。",
+              "No description yet. Edit assets/gameinfo.json to add one."), tr("未收录", "Unlisted")
+
+
+def bottom_screen(games, sel=0, screen="info", notice=""):
     if screen == "settings":
         return settings_screen(games, sel)
     c = Canvas()
@@ -827,12 +1270,14 @@ def bottom_screen(games, sel=0, screen="info"):
                                   "rtp": False, "cover": "", "cache": ""}
     c.rect(0, 0, W, 36, (15, 18, 21))
     c.rect(0, 35, W, 1, LINE)
-    c.text(12, 11, "游戏信息", 12, ACC)
-    c.text_right(W - 12, 11, "第 %d 个 / 共 %d 个" % (sel + 1, len(games)), 12, DIM)
+    c.text(12, 11, tr("游戏信息", "Game Info"), 12, ACC)
+    c.text_right(W - 12, 11, tr("第 %d 个 / 共 %d 个", "#%d / %d") % (sel + 1 if games else 0, len(games)), 12, DIM)
 
+    eng_lbl = g.get("engine_label") or ENGINE.get(g["rgss"], tr("未知引擎", "Unknown Engine"))
+    if _CUR_LANG == "en":
+        eng_lbl = eng_lbl.replace("未知引擎（非标准RGSS）", "Unknown Engine (Non-RGSS)").replace("（非RGSS）", " (Non-RGSS)")
     c.text(12, 44, c.ellipsis(g["title"], W - 24, 24), 24, TXT)
-    c.text(12, 76, "%s · %s · %s" % (ENGINE.get(g["rgss"], "RGSS?"),
-                                     CARD[g["card"]], human(g["size"])), 12, DIM)
+    c.text(12, 76, "%s · %s · %s" % (eng_lbl, card_label(g["card"]), human(g["size"])), 12, DIM)
     c.text(12, 92, c.ellipsis(g["path"], W - 24, 12), 12, FAINT)
 
     desc, src = desc_for(g)
@@ -842,13 +1287,18 @@ def bottom_screen(games, sel=0, screen="info"):
     for ln in c.wrap(desc, W - 44, 12)[:5]:
         c.text(22, y, ln, 12, TXT)
         y += 21
-    c.text_right(W - 22, 114 + 132 - 20, src, 12, FAINT)
+    c.text_right(W - 22, 114 + 132 - 20, c.ellipsis(src, 260, 12), 12, FAINT)
 
     # 数据行
     last = time.strftime("%m-%d %H:%M", time.localtime(g["save_last"])) if g["save_last"] else "—"
-    rows = [("存档", "%d 个 · 最近 %s" % (g["saves"], last) if g["saves"] else "无存档"),
-            ("RTP", ("%s 已就位" % {1: "XP", 2: "VX", 3: "VX Ace"}[g["rgss"]]) if g["rtp"]
-             else "缺少 %s 资源" % {1: "XP", 2: "VX", 3: "VX Ace"}[g["rgss"]])]
+    rg = g.get("rgss")
+    if rg in (1, 2, 3):
+        eng = {1: "XP", 2: "VX", 3: "VX Ace"}[rg]
+        rtp_txt = tr("%s 已就位", "%s RTP ready") % eng if g["rtp"] else tr("缺少 %s 资源", "Missing %s RTP") % eng
+    else:
+        rtp_txt = tr("非RGSS/无需RTP", "Non-RGSS (no RTP)") if g.get("engine_key") in ("MV", "MZ") else tr("未识别", "Unknown")
+    rows = [(tr("存档", "Saves"), tr("%d 个 · 最近 %s", "%d · last %s") % (g["saves"], last) if g["saves"] else tr("无存档", "No saves")),
+            ("RTP", rtp_txt)]
     y = 256
     for i, (k, v) in enumerate(rows):
         x = 12 + (i % 2) * 312
@@ -857,47 +1307,232 @@ def bottom_screen(games, sel=0, screen="info"):
 
     # 体检行
     y = 288
+    evid = g.get("engine_evidence") or tr("未找到明确特征", "No clear signature found")
+    if _CUR_LANG == "en":
+        evid = evid.replace("未找到明确RGSS特征", "No clear RGSS signature")
     items = [(GRN if g["cover"] else ORG,
-              "封面", os.path.basename(g["cover"]) if g["cover"] else "缺，启动时自动生成"),
+              tr("封面", "Cover"), os.path.basename(g["cover"]) if g["cover"] else tr("缺，首次运行抓真实标题图", "Missing; captured on 1st launch")),
              (GRN if os.path.isdir(g["cache"]) else ORG,
-              "缓存", "已解包" if os.path.isdir(g["cache"]) else "首次启动时解包"),
-             (GRN, "字体", "引擎内置兜底 + 自带字体登记")]
+              tr("缓存", "Cache"), tr("已解包", "Unpacked") if os.path.isdir(g["cache"]) else tr("首次启动时解包", "Unpacked on first launch")),
+             (GRN, tr("字体", "Fonts"), tr("引擎内置兜底 + 自带字体登记", "Built-in fallback + game fonts")),
+             (ACC if g.get("engine_evidence") else ORG,
+              tr("判据", "Engine"), evid)]
     for color, k, v in items:
         c.rect(12, y + 4, 6, 6, color)
         c.text(24, y, k, 12, TXT)
-        c.text(64, y, c.ellipsis(v, W - 80, 12), 12, DIM)
+        c.text(68, y, c.ellipsis(v, W - 84, 12), 12, DIM)
         y += 24
 
-    key_bar(c, [("A", "启动"), ("Y", "设置"), ("X", "筛选"), ("B", "返回"), ("START", "退出")])
+    if notice:
+        c.rect(12, 408, W - 24, 30, (72, 26, 22))
+        c.frame(12, 408, W - 24, 30, ORG, 1)
+        c.text(22, 417, c.ellipsis(notice, W - 44, 12), 12, ORG)
+    key_bar(c, [("A", tr("启动", "Launch")), ("Y", tr("设置", "Settings")), ("X", tr("筛选", "Filter")),
+                ("B", tr("返回", "Back")), ("START", tr("退出", "Exit"))])
     return c
 
 
-def settings_screen(games=None, sel=0):
+SETTINGS_PATH = "/data/store/apps/pocketrm/settings.json"
+DEFAULT_SETTINGS = {
+    "language": "zh",
+    "scale_mode": "nearest",
+    "brightness": 60,
+    "fps_limit": 60,
+    "save_backup": True,
+}
+
+
+def has_explicit_language():
+    """判断 settings.json 是否已显式记录过合法语言（用于首次启动语言选择）。"""
+    try:
+        d = json.load(open(SETTINGS_PATH, encoding="utf-8"))
+        return isinstance(d, dict) and d.get("language") in ("zh", "en")
+    except Exception:
+        return False
+
+
+def load_settings():
+    cfg = dict(DEFAULT_SETTINGS)
+    try:
+        d = json.load(open(SETTINGS_PATH, encoding="utf-8"))
+        if isinstance(d, dict):
+            for k in cfg:
+                if k in d and type(d[k]) is type(cfg[k]):
+                    cfg[k] = d[k]
+    except Exception:
+        pass
+    if cfg["language"] not in ("zh", "en"):
+        cfg["language"] = "zh"
+    if cfg["scale_mode"] not in ("nearest", "smooth"):
+        cfg["scale_mode"] = "nearest"
+    cfg["brightness"] = max(20, min(100, int(cfg["brightness"])))
+    if cfg["fps_limit"] not in (30, 60):
+        cfg["fps_limit"] = 60
+    set_cur_lang(cfg["language"])
+    return cfg
+
+
+def save_settings(cfg):
+    try:
+        tmp = SETTINGS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, SETTINGS_PATH)
+        return True
+    except Exception as e:
+        print("pocketrm: save settings failed: %s" % e, file=sys.stderr)
+        return False
+
+
+# 设置页布局常量（8 行：首行语言切换），绘制与触摸热区共用
+SET_Y0, SET_ROW_H, SET_ROW_STEP = 44, 30, 34
+SET_ADJUSTABLE_ROWS = (0, 2, 3, 4, 5)  # 支持左右调整或按 A 切换的行
+
+
+def settings_rows(cfg, thumb_count=0):
+    lang_val = "中文" if cfg.get("language", "zh") == "zh" else "English"
+    return [
+        (tr("语言", "Language"), lang_val, tr("A / ← → 切换", "A / ← →")),
+        (tr("扫描目录", "Scan Library"), tr("卡1 + 卡2 · rpgss", "Card 1 + 2 · rpgss"), tr("A 重扫", "A: Rescan")),
+        (tr("画面缩放", "Scale Mode"), tr("最近邻（锐利）", "Nearest (Sharp)") if cfg["scale_mode"] == "nearest" else tr("线性（平滑）", "Linear (Smooth)"), tr("A 切换", "A: Toggle")),
+        (tr("下屏亮度", "Bottom Bright."), "%d%%" % cfg["brightness"], tr("← → 或 A", "← → or A")),
+        (tr("上屏帧率上限", "Top FPS Limit"), "%d FPS" % cfg["fps_limit"], tr("A 切换", "A: Toggle")),
+        (tr("存档自动备份", "Save Backup"), tr("开 · 启动前", "On · Pre-launch") if cfg["save_backup"] else tr("关", "Off"), tr("A 切换", "A: Toggle")),
+        (tr("清理缩略图缓存", "Clear Thumb Cache"), tr("内存中 %d 张封面", "%d covers cached") % thumb_count, tr("A 执行", "A: Run")),
+        (tr("生成诊断包", "Diagnostics Zip"), tr("日志 + 配置 + 体检", "Logs + config + info"), tr("A 执行", "A: Run")),
+    ]
+
+
+def make_diag_bundle(games, cfg):
+    out_dir = "/run/sd2" if (os.path.isdir("/run/sd2") and os.access("/run/sd2", os.W_OK)) else "/data"
+    name = "pocketrm-diag-%s.zip" % time.strftime("%Y%m%d-%H%M%S")
+    dst = os.path.join(out_dir, name)
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("settings.json", json.dumps(cfg, ensure_ascii=False, indent=2))
+        zf.writestr("games.json", json.dumps(games, ensure_ascii=False, indent=1)[:400000])
+        for p, arc in (("/data/roms/rpgss/.pocketrm-launch.log", "pocketrm-launch.log"),
+                       (os.path.join(os.path.dirname(SETTINGS_PATH), "launch-game.sh"), "launch-game.sh"),
+                       (os.path.join(os.path.dirname(SETTINGS_PATH), "VERSION"), "VERSION")):
+            try:
+                data = open(p, "rb").read()[-131072:]
+                zf.writestr(arc, data)
+            except Exception:
+                pass
+        # include latest logs from up to 6 save dirs
+        added = 0
+        for base in ("/run/sd2/roms/savestates/rpgss", "/data/roms/savestates/rpgss"):
+            for sub in sorted(glob.glob(os.path.join(base, "*", "logs", "session.log")),
+                              key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0, reverse=True)[:6]:
+                try:
+                    rel = os.path.basename(os.path.dirname(os.path.dirname(sub)))
+                    zf.writestr("logs/%s_session.log" % rel[:40], open(sub, "rb").read()[-65536:])
+                    added += 1
+                except Exception:
+                    pass
+    return dst
+
+
+def settings_screen(games=None, sel=0, set_sel=0, cfg=None, msg="", thumb_count=0):
+    if cfg is None:
+        cfg = DEFAULT_SETTINGS
     c = Canvas()
     c.checker(0, 0, W, H)
     c.rect(0, 0, W, 36, (15, 18, 21))
     c.rect(0, 35, W, 1, LINE)
-    c.text(12, 11, "设置", 12, ACC)
-    c.text_right(W - 12, 11, "1 / 2", 12, DIM)
-    rows = [("扫描目录", "卡1 + 卡2 · rpgss", ""),
-            ("画面缩放", "最近邻（锐利）", "A 切换"),
-            ("下屏亮度", "60%", "← →"),
-            ("上屏帧率上限", "60 FPS", "A 切换"),
-            ("存档自动备份", "开 · 启动前", "A 切换"),
-            ("清理缩略图缓存", "38 MB", "A 执行"),
-            ("生成诊断包", "日志 + 配置 + 体检", "A 执行")]
-    y = 50
+    rows = settings_rows(cfg, thumb_count)
+    c.text(12, 11, tr("设置", "Settings"), 12, ACC)
+    c.text_right(W - 12, 11, tr("第 %d / %d 项", "Item %d / %d") % (set_sel + 1, len(rows)), 12, DIM)
+    y = SET_Y0
     for i, (k, v, hint) in enumerate(rows):
-        is_sel = (i == 1)
-        c.rect(10, y, W - 20, 34, (38, 32, 16) if is_sel else PANEL)
-        c.frame(10, y, W - 20, 34, ACC if is_sel else LINE, 1)
-        c.text(22, y + 11, k, 12, ACC if is_sel else TXT)
-        c.text(236, y + 11, v, 12, TXT if is_sel else DIM)
+        is_sel = (i == set_sel)
+        c.rect(10, y, W - 20, SET_ROW_H, (38, 32, 16) if is_sel else PANEL)
+        c.frame(10, y, W - 20, SET_ROW_H, ACC if is_sel else LINE, 1)
+        c.text(22, y + 9, k, 12, ACC if is_sel else TXT)
+        # 左标签最大占 ~190px（x=22..212），值列从 x=228 起，右列 hint 靠右对齐
+        max_vw = max(40, 618 - 18 - 236 - c.text_size(hint, 12)[0] + 6)
+        c.text(236, y + 9, c.ellipsis(v, max_vw, 12), 12, TXT if is_sel else DIM)
         if hint:
-            c.text_right(W - 22, y + 11, hint, 12, DIM)
-        y += 40
-    key_bar(c, [("A", "确认"), ("B", "返回"), ("START", "保存退出")])
+            c.text_right(W - 22, y + 9, hint, 12, DIM)
+        y += SET_ROW_STEP
+    if msg:
+        c.rect(12, 324, W - 24, 60, (20, 30, 22))
+        c.frame(12, 324, W - 24, 60, GRN, 1)
+        yy = 333
+        for ln in c.wrap(msg, W - 44, 12)[:2]:
+            c.text(22, yy, ln, 12, GRN)
+            yy += 22
+    key_bar(c, [("A", tr("确认", "Confirm")), ("B", tr("返回", "Back")), ("START", tr("保存退出", "Save & Exit"))])
     return c
+
+
+def langpick_screens(lang_sel=0):
+    """首次启动语言选择页（参考 easyrpg 双屏引导）：上下+A 选择，下屏触摸可选并确认。"""
+    opts = [("中文", "Simplified Chinese", "zh"), ("English", "英文 / English", "en")]
+    # ---- 上屏 ----
+    t = Canvas()
+    t.checker(0, 0, W, H)
+    t.rect(0, 0, W, 40, (15, 18, 21))
+    t.rect(0, 39, W, 1, LINE)
+    t.frame(10, 8, 132, 24, ACC, 2)
+    t.text(18, 13, "PocketRM", 12, ACC)
+    t.text_right(W - 12, 14, "Language Setup", 12, DIM)
+    t.text_center(W // 2, 64, "请选择语言 / Select Language", 24, TXT)
+    t.text_center(W // 2, 100, "欢迎使用 PocketRM · Welcome to PocketRM", 12, DIM)
+    for i, (name, sub, code) in enumerate(opts):
+        x0 = 34 + i * 294
+        y0, cw, ch = 138, 278, 222
+        on = (i == lang_sel)
+        t.rect(x0, y0, cw, ch, (38, 32, 16) if on else PANEL)
+        t.frame(x0, y0, cw, ch, ACC if on else LINE, 3 if on else 1)
+        t.text_center(x0 + cw // 2, y0 + 48, name, 32, ACC if on else TXT)
+        t.text_center(x0 + cw // 2, y0 + 102, sub, 12, DIM)
+        t.text_center(x0 + cw // 2, y0 + 156,
+                      ("● 已选中 / Selected") if on else "○ 待选择 / Select", 12, ACC if on else FAINT)
+    t.text_center(W // 2, 400, "↑↓ / ←→  切换 Switch     A  确认 Confirm", 12, DIM)
+    return t
+
+
+def langpick_bottom_screen(lang_sel=0):
+    opts = [("中文", "简体中文界面", "zh"), ("English", "English user interface", "en")]
+    b = Canvas()
+    b.checker(0, 0, W, H)
+    b.rect(0, 0, W, 36, (15, 18, 21))
+    b.rect(0, 35, W, 1, LINE)
+    b.text(12, 11, "首次启动 · First Launch", 12, ACC)
+    b.text_right(W - 12, 11, "PocketRM", 12, DIM)
+    y = 54
+    for i, (name, sub, code) in enumerate(opts):
+        on = (i == lang_sel)
+        b.rect(14, y, W - 28, 54, (38, 32, 16) if on else PANEL)
+        b.frame(14, y, W - 28, 54, ACC if on else LINE, 2 if on else 1)
+        b.text(32, y + 20, ("● " if on else "○ ") + name, 12, ACC if on else TXT)
+        b.text_right(W - 34, y + 20, sub, 12, DIM)
+        y += 68
+    b.rect(14, 198, W - 28, 190, PANEL)
+    b.frame(14, 198, W - 28, 190, LINE, 1)
+    for j, ln in enumerate([
+            "使用方向键选择语言，按 A 确认。",
+            "Use arrow keys to choose and press A to confirm.",
+            "",
+            "之后可在「设置」第 1 行随时切换。",
+            "You can change it anytime in Settings.",
+    ]):
+        b.text(28, 216 + j * 30, ln, 12, TXT if ln else DIM)
+    key_bar(b, [("A", "确认 / Select")])
+    return b
+
+
+def key_bar_rects(c, items):
+    """与 key_bar 绘制同一坐标公式计算触摸热区：返回 [(x0, x1, label), ...]"""
+    rects = []
+    x = 12
+    for k, label in items:
+        tw = c.text_size(k, 12)[0]
+        w = max(18, tw + 12)
+        lw = c.text_size(label, 12)[0]
+        rects.append((x - 4, x + w + 6 + lw + 8, label))
+        x += w + 6 + lw + 14
+    return rects
 
 
 def key_bar(c, items):
@@ -915,14 +1550,69 @@ def key_bar(c, items):
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 LAUNCH = os.path.join(APP_DIR, "..", "launch-game.sh")
+# 按钮序号对应手柄映射（leftshoulder:b4, rightshoulder:b5）
 BTN_A, BTN_B = 1, 0
 BTN_X, BTN_Y = 2, 3
+BTN_L1, BTN_R1 = 4, 5
 BTN_SELECT, BTN_START = 8, 9
 BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT = 13, 14, 15, 16
-BTN_HOME = 10
+# 注意：joy 按钮 10 是 F 键（内核码 316），在启动器内不作为退出键，按下忽略。
 COLS, ROWS = 4, 2
 PER_PAGE = COLS * ROWS
 FILTERS = ("全部", "卡1", "卡2")
+
+
+# Linux evdev 键盘键码 -> 启动器动作（SDL dummy 视频驱动不接键盘事件泵时的键盘回退，不 grab 设备）
+EVDEV_KEY_ACTIONS = {
+    28: "a", 96: "a",           # KEY_ENTER / KEY_KPENTER
+    1: "b", 14: "b",            # KEY_ESC / KEY_BACKSPACE
+    31: "start",                # KEY_S
+    21: "y",                    # KEY_Y
+    45: "x",                    # KEY_X
+    16: "page_prev",            # KEY_Q → 左翻页（键盘调试）
+    18: "page_next",            # KEY_E → 右翻页（键盘调试）
+    103: "up", 108: "down", 105: "left", 106: "right",
+}
+
+
+class KeyboardEvdev:
+    """直接非阻塞读取 /dev/input/event* 的键盘按键（兼容 QEMU 与无窗口 SDL dummy 模式）。"""
+
+    def __init__(self):
+        self.fds = []
+        for i in range(12):
+            p = "/dev/input/event%d" % i
+            try:
+                fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+                self.fds.append(fd)
+            except OSError:
+                pass
+
+    def poll(self):
+        acts = []
+        for fd in self.fds:
+            while True:
+                try:
+                    data = os.read(fd, 24 * 16)
+                except OSError:
+                    break
+                if not data or len(data) < 24:
+                    break
+                for off in range(0, len(data) - 23, 24):
+                    _, _, typ, code, val = struct.unpack_from("<qqHHi", data, off)
+                    if typ == 1 and val == 1 and code in EVDEV_KEY_ACTIONS:
+                        acts.append(EVDEV_KEY_ACTIONS[code])
+                if len(data) < 24 * 16:
+                    break
+        return acts
+
+    def close(self):
+        for fd in self.fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.fds = []
 
 
 def open_joystick():
@@ -943,29 +1633,132 @@ def open_joystick():
     return None
 
 
+STATUS_FILE = "/data/roms/rpgss/.pocketrm-exit.status"
+LAST_LAUNCH_NOTICE = ""
+
+
+def _read_launch_failure(rc):
+    """从 .pocketrm-exit.status 提炼一行短原因给下屏提示条显示。"""
+    reason = ""
+    try:
+        txt = open(STATUS_FILE, encoding="utf-8", errors="replace").read()
+        for ln in txt.splitlines():
+            if ln.startswith("reason="):
+                reason = ln[len("reason="):].strip()
+                break
+    except OSError:
+        pass
+    if not reason:
+        reason = tr("游戏启动失败或异常退出（rc=%s）", "Game failed to start or exited abnormally (rc=%s)") % rc
+    return tr("启动失败: %s", "Launch failed: %s") % reason
+
+
 def launch_game(path):
-    """交出 DRM：停桥接 → 跑 launch-game.sh → 回来重开双屏。"""
+    """交出 DRM：停桥接 → 干净环境跑 launch-game.sh → 回来由调用方重开双屏。
+
+    注意必须去掉 picker 自己进程里设置的 SDL_VIDEODRIVER=dummy（picker 为内存绘图设的），
+    否则子进程继承后被强制走 dummy 视频驱动、OpenGL 建窗必败。
+    返回 True 表示正常收尾（含 F+Start 退出），False 表示异常/启动失败并写入 LAST_LAUNCH_NOTICE。
+    """
+    global LAST_LAUNCH_NOTICE
+    LAST_LAUNCH_NOTICE = ""
     print("pocketrm: 启动 %s" % path, file=sys.stderr)
-    subprocess.call(["sh", os.path.abspath(LAUNCH), path])
-    return True
+    env = dict(os.environ)
+    env.pop("SDL_VIDEODRIVER", None)
+    env["SDL_VIDEODRIVER"] = "kmsdrm"
+    proc = subprocess.Popen(["/bin/bash", os.path.abspath(LAUNCH), path],
+                            env=env, start_new_session=True)
+    try:
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                break
+            # 让出 CPU 的同时让 Python 有机会处理 SIGTERM/SIGINT，若收到退出信号立刻杀整个游戏进程组
+            time.sleep(0.1)
+    except BaseException:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                pass
+        raise
+    ok = (rc == 0)
+    if not ok or os.path.exists(STATUS_FILE):
+        try:
+            txt = open(STATUS_FILE, encoding="utf-8", errors="replace").read()
+            has_crash = "game_crash" in txt
+        except OSError:
+            has_crash = False
+        if not ok or has_crash:
+            LAST_LAUNCH_NOTICE = _read_launch_failure(rc)
+    return ok
 
 
 def run_ui(games):
     bridge = Bridge()
     if not bridge.start():
         return 3
+
+    class _QuitSignal(BaseException):
+        pass
+
+    def _on_sig(signum, frame):
+        raise _QuitSignal()
+
+    signal.signal(signal.SIGTERM, _on_sig)
+    signal.signal(signal.SIGINT, _on_sig)
+    try:
+        return _run_ui_loop(games, bridge)
+    except _QuitSignal:
+        bridge.stop()
+        return 0
+    finally:
+        bridge.stop()
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
+# 键盘回退映射（方便调试与虚拟键盘；真机主用手柄）：SDL_Keycode
+KEY_ACTIONS = {
+    13: "a", 10: "a",              # Return / KP_Enter → 启动/确认
+    27: "b", 8: "b",               # Esc / Backspace → 返回（双按退出）
+    115: "start",                  # s → 退出（同手柄 START）
+    121: "y",                      # y → 设置
+    120: "x",                      # x → 筛选
+    113: "page_prev",              # q → 上一页（循环）
+    101: "page_next",              # e → 下一页（循环）
+    1073741906: "up", 1073741905: "down",   # SDLK_UP / SDLK_DOWN
+    1073741904: "left", 1073741903: "right", # SDLK_LEFT / SDLK_RIGHT
+}
+
+
+def _run_ui_loop(games, bridge):
+    kb = KeyboardEvdev()
     joy = open_joystick()
+    if os.environ.get("PKRM_DEBUG") == "1":
+        print("pocketrm: joystick=%s" % ("open" if joy else "none"), file=sys.stderr)
     filt = 0
     sel = 0          # 当前筛选下的下标
     page = 0
-    screen = "grid"  # grid | settings
-    set_sel = 1
+    cfg = load_settings()
+    set_cur_lang(cfg["language"])
+    screen = "langpick" if not has_explicit_language() else "grid"  # langpick | grid | settings
+    lang_sel = 1 if cfg["language"] == "en" else 0
+    set_sel = 0
+    set_msg = ""
     dirty = True
     prev = [0] * 18
     axis_latch = 0
     b_first = None
-    home_since = None
     rc = 0
+    notice = ""
+    notice_until = 0.0
 
     def shown():
         if filt == 0:
@@ -976,16 +1769,33 @@ def run_ui(games):
         v = shown()
         return v[sel] if v and sel < len(v) else None
 
+    def apply_dim(cv, pct):
+        if pct < 100:
+            cv.rect(0, 0, W, H, (0, 0, 0), alpha=int(round(255.0 * (100 - pct) / 100.0)))
+
     def draw():
         nonlocal dirty
         v = shown()
-        if screen == "settings":
-            top = top_screen(v or games, min(sel, max(0, len(v) - 1)), page + 1)
-            bottom = settings_screen(v or games, 0)
+        cur_sel = min(sel, max(0, len(v) - 1))
+        cur_notice = notice if time.monotonic() < notice_until else ""
+        if screen == "langpick":
+            top = langpick_screens(lang_sel)
+            bottom = langpick_bottom_screen(lang_sel)
+            apply_dim(top, 100)
         else:
-            top = top_screen(v or games, min(sel, max(0, len(v) - 1)), page + 1)
-            bottom = bottom_screen(v or games, min(sel, max(0, len(v) - 1)))
+            top = top_screen(v, cur_sel, page + 1, filt)
+            apply_dim(top, 100)
+            if screen == "settings":
+                bottom = settings_screen(games, cur_sel, set_sel, cfg, set_msg, len(_SURF_CACHE))
+            else:
+                bottom = bottom_screen(v, cur_sel, notice=cur_notice)
+        apply_dim(bottom, cfg.get("brightness", 100))
         bridge.present(top, bottom)
+        for cv in (top, bottom):
+            try:
+                _sdl.SDL_FreeSurface(cv.s)
+            except Exception:
+                pass
         dirty = False
 
     def move(delta):
@@ -996,6 +1806,247 @@ def run_ui(games):
         sel = (sel + delta) % len(v)
         page = sel // PER_PAGE
         dirty = True
+
+    def turn_page(step):
+        """L/R 翻页：页与页首尾相连循环，尽量保持当前页内槽位（末页不足槽位时收拢到最后一个游戏）。"""
+        nonlocal sel, page, dirty
+        v = shown()
+        if not v:
+            return
+        pages = max(1, (len(v) + PER_PAGE - 1) // PER_PAGE)
+        slot = sel % PER_PAGE
+        page = (page + step) % pages
+        sel = min(page * PER_PAGE + slot, len(v) - 1)
+        dirty = True
+
+    def sync_pad():
+        """重开桥接后同步当前手柄按键状态，防止按住未松的 A 被当成新按下而连续重开游戏。"""
+        nonlocal prev, b_first
+        prev = [_sdl.SDL_JoystickGetButton(joy, i) for i in range(18)] if joy else [0] * 18
+        b_first = None
+
+    def play_selected():
+        nonlocal dirty, notice, notice_until
+        g = selected()
+        if not g:
+            return
+        bridge.stop()
+        launch_game(g["path"])
+        # 回来重开桥接；失败重试一次，仍失败安全退出由 launch.sh 兜底交还菜单，不黑屏死钉
+        if not bridge.start() and not bridge.start():
+            print("pocketrm: 游戏返回后桥接重开失败，安全退出启动器", file=sys.stderr)
+            bridge.stop()
+            raise SystemExit(4)
+        # 游戏退出后立即刷新当前游戏的存档统计与可能刚抓到的封面
+        refresh_game_fields(g)
+        notice = LAST_LAUNCH_NOTICE
+        notice_until = time.monotonic() + (8.0 if notice else 0.0)
+        sync_pad()
+        dirty = True
+
+    def adjust_setting(row, step):
+        nonlocal set_msg
+        msg = ""
+        if row == 0:
+            cfg["language"] = "en" if cfg["language"] == "zh" else "zh"
+            set_cur_lang(cfg["language"])
+            msg = tr("界面语言已切换为中文", "Interface language set to English")
+        elif row == 2:
+            cfg["scale_mode"] = "smooth" if cfg["scale_mode"] == "nearest" else "nearest"
+            msg = tr("画面缩放：%s（下次启动游戏生效）", "Scale mode: %s (applies on next game launch)") % (
+                tr("最近邻（锐利）", "Nearest (Sharp)") if cfg["scale_mode"] == "nearest" else tr("线性（平滑）", "Linear (Smooth)"))
+        elif row == 3:
+            pct = (int(cfg["brightness"]) - 20 + step * 10) % 90 + 20
+            cfg["brightness"] = pct
+            msg = tr("下屏亮度已设为 %d%%（仅启动器下屏，退出自动恢复）", "Bottom brightness set to %d%% (launcher only, restored on exit)") % pct
+        elif row == 4:
+            cfg["fps_limit"] = 30 if cfg["fps_limit"] == 60 else 60
+            msg = tr("上屏帧率上限：%d FPS", "Top screen FPS limit: %d FPS") % cfg["fps_limit"]
+        elif row == 5:
+            cfg["save_backup"] = not cfg["save_backup"]
+            msg = tr("存档自动备份已%s（启动游戏前保留最近 5 份）", "Save auto-backup turned %s (keeps last 5 before launch)") % (
+                tr("开启", "ON") if cfg["save_backup"] else tr("关闭", "OFF"))
+        ok = save_settings(cfg)
+        if not ok:
+            msg = tr("设置文件保存失败，请检查存储空间", "Failed to save settings.json; check storage space")
+        return msg
+
+    def run_setting(row):
+        nonlocal set_msg
+        if row in SET_ADJUSTABLE_ROWS:
+            set_msg = adjust_setting(row, 1)
+            return
+        if row == 1:
+            new_games = scan()
+            games[:] = new_games
+            set_msg = tr("已重新扫描游戏目录：共找到 %d 个游戏。", "Library rescanned: found %d games.") % len(games)
+            return
+        if row == 6:
+            cnt = len(_SURF_CACHE)
+            _SURF_CACHE.clear()
+            set_msg = tr("已清理缩略图缓存（释放 %d 张内存封面缓存；游戏封面原图保留）。",
+                         "Thumbnail cache cleared (%d memory-cached covers freed; original cover files kept).") % cnt
+            return
+        if row == 7:
+            try:
+                dst = make_diag_bundle(games, cfg)
+                tag = "卡2/" if dst.startswith("/run/sd2/") else "卡1内部存储 /data/"
+                if _CUR_LANG == "en":
+                    tag = "Card 2/" if dst.startswith("/run/sd2/") else "Internal /data/"
+                set_msg = tr("诊断包已生成：%s%s", "Diagnostics zip saved: %s%s") % (tag, os.path.basename(dst))
+            except Exception as e:
+                set_msg = tr("生成诊断包失败：%s", "Failed to generate diagnostics zip: %s") % e
+            return
+        set_msg = tr("该项为固定说明，无需修改。", "This item is informational only.")
+
+    def do_action(act):
+        nonlocal screen, filt, sel, page, dirty, b_first, set_sel, set_msg, lang_sel
+        if screen == "langpick":
+            if act in ("up", "left"):
+                lang_sel = (lang_sel - 1) % 2
+                dirty = True
+            elif act in ("down", "right"):
+                lang_sel = (lang_sel + 1) % 2
+                dirty = True
+            elif act in ("a", "start"):
+                cfg["language"] = "zh" if lang_sel == 0 else "en"
+                save_settings(cfg)
+                set_cur_lang(cfg["language"])
+                screen = "grid"
+                set_sel = 0
+                set_msg = ""
+                b_first = None
+                dirty = True
+            # F/B/Y/X 等在首次语言选择页一律不退出、不跳转，防止未选语言黑屏
+            return
+        if screen == "settings":
+            if act == "start":
+                save_settings(cfg)
+                bridge.stop()
+                raise SystemExit(rc)
+            if act == "b":
+                save_settings(cfg)
+                screen = "grid"
+                dirty = True
+                return
+            n_rows = len(settings_rows(cfg, len(_SURF_CACHE)))
+            if act == "up":
+                set_sel = (set_sel - 1) % n_rows
+                set_msg = ""
+                dirty = True
+                return
+            if act == "down":
+                set_sel = (set_sel + 1) % n_rows
+                set_msg = ""
+                dirty = True
+                return
+            if act == "left":
+                set_msg = adjust_setting(set_sel, -1) if set_sel in SET_ADJUSTABLE_ROWS else ""
+                dirty = True
+                return
+            if act == "right":
+                set_msg = adjust_setting(set_sel, 1) if set_sel in SET_ADJUSTABLE_ROWS else ""
+                dirty = True
+                return
+            if act == "a":
+                run_setting(set_sel)
+                dirty = True
+                return
+            return
+        if act == "a":
+            play_selected()
+        elif act == "y":
+            screen = "settings"
+            set_sel = 0
+            set_msg = ""
+            dirty = True
+        elif act == "x":
+            filt = (filt + 1) % len(FILTERS)
+            sel, page, dirty = 0, 0, True
+        elif act == "start":
+            bridge.stop()
+            raise SystemExit(rc)
+        elif act == "up":
+            move(-COLS)
+        elif act == "down":
+            move(COLS)
+        elif act == "left":
+            move(-1)
+        elif act == "right":
+            move(1)
+        elif act == "page_prev":
+            turn_page(-1)
+        elif act == "page_next":
+            turn_page(1)
+        elif act == "b":
+            now = time.monotonic()
+            if b_first is not None and now - b_first <= 0.6:
+                bridge.stop()
+                raise SystemExit(rc)
+            b_first = now
+
+    def on_touch():
+        """RG DS 只有下屏有触摸：只响应下屏坐标，不再点任意处直接启动游戏。"""
+        nonlocal dirty, set_sel, set_msg, lang_sel
+        t = bridge.touch()
+        if not t or t[2] != 1:
+            return
+        x, y = t[0], t[1]
+        if screen == "langpick":
+            if y >= H - 44:
+                do_action("a")
+                return
+            if 54 <= y < 54 + 2 * 68:
+                r = (y - 54) // 68
+                if r == lang_sel:
+                    do_action("a")
+                else:
+                    lang_sel = r
+                    dirty = True
+            return
+        if screen == "settings":
+            rows = settings_rows(cfg, len(_SURF_CACHE))
+            if y >= H - 44:
+                items = [("A", tr("确认", "Confirm")), ("B", tr("返回", "Back")), ("START", tr("保存退出", "Save & Exit"))]
+                c = Canvas()
+                rects = key_bar_rects(c, items)
+                _sdl.SDL_FreeSurface(c.s)
+                kmap = {"A": "a", "B": "b", "START": "start"}
+                for idx, (x0, x1, _lb) in enumerate(rects):
+                    if x0 <= x <= x1:
+                        do_action(kmap.get(items[idx][0], "b"))
+                        return
+                do_action("b")
+                return
+            n_rows = len(rows)
+            if SET_Y0 <= y < SET_Y0 + n_rows * SET_ROW_STEP:
+                r = min(n_rows - 1, (y - SET_Y0) // SET_ROW_STEP)
+                if r == set_sel:
+                    do_action("a")
+                else:
+                    set_sel = r
+                    set_msg = ""
+                    dirty = True
+            return
+        if y >= H - 44:
+            items = [("A", tr("启动", "Launch")), ("Y", tr("设置", "Settings")), ("X", tr("筛选", "Filter")),
+                     ("B", tr("返回", "Back")), ("START", tr("退出", "Exit"))]
+            c = Canvas()
+            rects = key_bar_rects(c, items)
+            _sdl.SDL_FreeSurface(c.s)
+            kmap = {"A": "a", "Y": "y", "X": "x", "B": "b", "START": "start"}
+            for idx, (x0, x1, _lb) in enumerate(rects):
+                if x0 <= x <= x1:
+                    do_action(kmap.get(items[idx][0], "b"))
+                    return
+            return
+        # 下屏内容区：点左 1/3 上一个，点右 1/3 下一个，中间不动作防误触
+        if x < W // 3:
+            move(-1)
+        elif x > W * 2 // 3:
+            move(1)
+        elif selected():
+            dirty = True
 
     # 一次性渲染自检：PKRM_ONESHOT=1 画完两屏就退出（截图/CI 用）
     if os.environ.get("PKRM_ONESHOT") == "1":
@@ -1010,80 +2061,134 @@ def run_ui(games):
         return 0
 
     ev = ctypes.create_string_buffer(128)
-    while True:
-        if dirty:
-            draw()
-        while _sdl.SDL_PollEvent(ev):
-            etype = ctypes.cast(ev, ctypes.POINTER(ctypes.c_uint32)).contents.value
-            if etype == 0x100:  # SDL_QUIT
-                bridge.stop()
-                return rc
-        t = bridge.touch()
-        if t and t[2] == 1 and screen == "grid" and selected():
-            bridge.stop()
-            launch_game(selected()["path"])
-            if not bridge.start():
-                return 3
-            dirty = True
-            prev = [0] * 18
+    last_poll = time.monotonic()
+    cov_mtime = {}
 
-        if joy:
-            cur = [_sdl.SDL_JoystickGetButton(joy, i) for i in range(18)]
-            for i in range(18):
-                if cur[i] and not prev[i]:
-                    if i == BTN_HOME:
-                        home_since = time.monotonic()
+    def cov_ver(path):
+        try:
+            st = os.stat(path)
+            return (int(st.st_mtime), st.st_size)
+        except OSError:
+            return None
+
+    while True:
+        try:
+            # 低频后台刷新（每 3 秒一次）：后台 auto-cover 补出的封面、游戏退出时合成的封面、
+            # 以及外部/游玩产生的存档变动都能在不重启启动器的情况下自动上屏。
+            now_m = time.monotonic()
+            if now_m - last_poll >= 3.0:
+                last_poll = now_m
+                for gg in games:
+                    ch = refresh_game_fields(gg)
+                    cv = gg.get("cover") or ""
+                    ver = cov_ver(cv) if cv else None
+                    if cov_mtime.get(cv) != ver and (cv in cov_mtime or ver is not None):
+                        ch = True
+                    cov_mtime[cv] = ver
+                    if ch:
+                        dirty = True
+            if notice and time.monotonic() >= notice_until:
+                notice = ""
+                dirty = True
+            if dirty:
+                draw()
+            # dummy 视频驱动没有窗口，初始化后会立刻塞一个 SDL_QUIT；这里忽略 SDL_QUIT，
+            # 退出只走手柄（START / 双按 B）或键盘（s / 双按 Esc），或系统信号 SIGTERM。
+            while _sdl.SDL_PollEvent(ev):
+                etype = struct.unpack_from("<I", ev, 0)[0]
+                if etype == 0x300:  # SDL_KEYDOWN
+                    state, rep = struct.unpack_from("<BB", ev, 12)
+                    sym = struct.unpack_from("<i", ev, 20)[0]
+                    if state == 1 and not rep and sym in KEY_ACTIONS:
+                        do_action(KEY_ACTIONS[sym])
+            for act in kb.poll():
+                do_action(act)
+            on_touch()
+
+            if joy:
+                cur = [_sdl.SDL_JoystickGetButton(joy, i) for i in range(18)]
+                for i in range(18):
+                    if cur[i] and not prev[i]:
+                        if i == 10:
+                            # F 键在启动器内不退出（防误触；系统级热键交给 F 组合或 START）
+                            continue
+                        if screen in ("settings", "langpick"):
+                            if i == BTN_START:
+                                do_action("start")
+                            elif i == BTN_A:
+                                do_action("a")
+                            elif i == BTN_B:
+                                do_action("b")
+                            elif i == BTN_UP:
+                                do_action("up")
+                            elif i == BTN_DOWN:
+                                do_action("down")
+                            elif i == BTN_LEFT:
+                                do_action("left")
+                            elif i == BTN_RIGHT:
+                                do_action("right")
+                        else:
+                            if i == BTN_A:
+                                do_action("a")
+                            elif i == BTN_Y:
+                                do_action("y")
+                            elif i == BTN_X:
+                                do_action("x")
+                            elif i == BTN_START:
+                                do_action("start")
+                            elif i == BTN_UP:
+                                do_action("up")
+                            elif i == BTN_DOWN:
+                                do_action("down")
+                            elif i == BTN_LEFT:
+                                do_action("left")
+                            elif i == BTN_RIGHT:
+                                do_action("right")
+                            elif i == BTN_B:
+                                do_action("b")
+                            elif i == BTN_L1:
+                                do_action("page_prev")
+                            elif i == BTN_R1:
+                                do_action("page_next")
+                prev = cur
+                if b_first is not None and time.monotonic() - b_first > 0.6:
+                    b_first = None
+                v1 = _sdl.SDL_JoystickGetAxis(joy, 1)
+                if screen in ("settings", "langpick"):
+                    if v1 < -12000 and axis_latch >= 0:
+                        do_action("up")
+                        axis_latch = -1
+                    elif v1 > 12000 and axis_latch <= 0:
+                        do_action("down")
+                        axis_latch = 1
+                    elif -6000 < v1 < 6000:
+                        axis_latch = 0
                     if screen == "settings":
-                        if i == BTN_START:
-                            screen = "grid"
-                            dirty = True
-                        elif i == BTN_B:
-                            screen = "grid"
-                            dirty = True
-                    else:
-                        if i == BTN_A and selected():
-                            bridge.stop()
-                            launch_game(selected()["path"])
-                            if not bridge.start():
-                                return 3
-                            dirty = True
-                            cur = [0] * 18
-                        elif i == BTN_Y:
-                            screen = "settings"
-                            dirty = True
-                        elif i == BTN_X:
-                            filt = (filt + 1) % len(FILTERS)
-                            sel, page, dirty = 0, 0, True
-                        elif i == BTN_START:
-                            bridge.stop()
-                            return rc
-                        elif i == BTN_UP:
-                            move(-COLS)
-                        elif i == BTN_DOWN:
-                            move(COLS)
-                        elif i == BTN_LEFT:
-                            move(-1)
-                        elif i == BTN_RIGHT:
-                            move(1)
-                        elif i == BTN_B:
-                            now = time.monotonic()
-                            if b_first is not None and now - b_first <= 0.6:
-                                bridge.stop()
-                                return rc
-                            b_first = now
-                prev[i] = cur[i]
-            if b_first is not None and time.monotonic() - b_first > 0.6:
-                b_first = None
-            v1 = _sdl.SDL_JoystickGetAxis(joy, 1)
-            if v1 < -12000 and axis_latch >= 0:
-                move(-COLS)
-                axis_latch = -1
-            elif v1 > 12000 and axis_latch <= 0:
-                move(COLS)
-                axis_latch = 1
-            elif -6000 < v1 < 6000:
-                axis_latch = 0
-        _sdl.SDL_Delay(16)
+                        v0 = _sdl.SDL_JoystickGetAxis(joy, 0)
+                        if not hasattr(_run_ui_loop, "_h_axis_latch"):
+                            _run_ui_loop._h_axis_latch = 0
+                        hl = _run_ui_loop._h_axis_latch
+                        if v0 < -12000 and hl >= 0:
+                            do_action("left")
+                            _run_ui_loop._h_axis_latch = -1
+                        elif v0 > 12000 and hl <= 0:
+                            do_action("right")
+                            _run_ui_loop._h_axis_latch = 1
+                        elif -6000 < v0 < 6000:
+                            _run_ui_loop._h_axis_latch = 0
+                elif v1 < -12000 and axis_latch >= 0:
+                    move(-COLS)
+                    axis_latch = -1
+                elif v1 > 12000 and axis_latch <= 0:
+                    move(COLS)
+                    axis_latch = 1
+                elif -6000 < v1 < 6000:
+                    axis_latch = 0
+        except SystemExit as se:
+            kb.close()
+            bridge.stop()
+            raise
+        _sdl.SDL_Delay(33 if cfg.get("fps_limit") == 30 else 16)
 
 
 def main():
@@ -1093,7 +2198,8 @@ def main():
     ap.add_argument("--dump-index", action="store_true")
     ap.add_argument("--sel", type=int, default=0)
     ap.add_argument("--page", type=int, default=1)
-    ap.add_argument("--screen", default="info", choices=["info", "settings"])
+    ap.add_argument("--screen", default="info", choices=["info", "settings", "langpick"])
+    ap.add_argument("--lang", default=None, choices=["zh", "en"], help="override UI language for --render-png")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
 
@@ -1101,22 +2207,42 @@ def main():
     if a.game and os.path.exists(a.game):
         return 0 if launch_game(a.game) else 1
 
+    sig = current_sig()
     idx = load_index()
     games = (idx or {}).get("games") or []
+    # 索引签名不一致、版本升级（v2 引擎/存档新口径）或路径失效时重扫，杜绝标题与封面错位
+    if games and (idx.get("version") != 2 or idx.get("sig") != sig
+                  or not all(os.path.exists(g["path"]) for g in games)):
+        games = []
+    # 启动时先复核封面是否已补齐
+    for g in games:
+        if not g.get("cover") or not os.path.isfile(g["cover"]):
+            g["cover"] = cover_for(g.get("stem") or os.path.splitext(os.path.basename(g["path"]))[0])
     if not games or a.dump_index:
         games = scan()
+        sig = current_sig()
+        try:
+            os.makedirs(os.path.dirname(INDEX_PATH), exist_ok=True)
+            with open(INDEX_PATH, "w", encoding="utf-8") as fh:
+                json.dump({"version": 2, "sig": sig, "games": games}, fh, ensure_ascii=False)
+        except OSError:
+            pass
     if a.list:
         for i, g in enumerate(games):
             print("%2d  %-32s %s  %-6s %s" % (i, g["title"], CARD[g["card"]],
                                               human(g["size"]), g["path"]))
         return 0
     if a.dump_index:
-        print(json.dumps({"version": 1, "games": games}, ensure_ascii=False, indent=1))
+        print(json.dumps({"version": 2, "games": games}, ensure_ascii=False, indent=1))
         return 0
     if a.render_png:
         os.makedirs(a.render_png, exist_ok=True)
-        t = top_screen(games, a.sel, a.page)
-        b = bottom_screen(games, a.sel, a.screen)
+        set_cur_lang(a.lang or load_settings()["language"])
+        if a.screen == "langpick":
+            t, b = langpick_screens(0), langpick_bottom_screen(0)
+        else:
+            t = top_screen(games, a.sel, a.page)
+            b = settings_screen(games, a.sel, 0, load_settings(), "", 0) if a.screen == "settings" else bottom_screen(games, a.sel, a.screen)
         t.save_png(os.path.join(a.render_png, "top.png"))
         b.save_png(os.path.join(a.render_png, "bottom.png"))
         print("render ->", a.render_png)
@@ -1128,8 +2254,43 @@ def main():
     return run_ui(games)
 
 
+def _bail(exc):
+    """未捕获异常时：留证据 + 释放屏幕，别让黑帧钉在面板上。"""
+    import traceback
+    with open("/tmp/pocketrm-picker.err", "a") as fh:
+        fh.write("\n=== %s ===\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        traceback.print_exc(file=fh)
+    try:
+        os.kill(int(open(BRIDGE_PID).read().strip()), 15)
+    except (OSError, ValueError):
+        pass
+    for f in (BRIDGE_PID, SHM_TOP, SHM_BOTTOM):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
+    traceback.print_exc()
+
+
+def enable_fault_log():
+    """开启 faulthandler：C 层段错误（ctypes/字体/SDL）也能把精确行号写进诊断日志。"""
+    import faulthandler
+    try:
+        fd = os.open("/tmp/pocketrm-picker.err", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        faulthandler.enable(file=fd)
+    except OSError:
+        faulthandler.enable()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    enable_fault_log()
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except BaseException as e:  # noqa: BLE001 - 顶层兜底
+        _bail(e)
+        sys.exit(1)
 
 
 
