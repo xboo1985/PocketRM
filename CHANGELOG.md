@@ -2,6 +2,18 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.2] - 2026-12-30
+
+### RG DS Plus 真机适配定版：1024×768、功能键、RGSS1 兼容与性能/内存修复
+
+- **上屏 1024×768 原生分辨率**：`launch-game.sh` 从 KMS 读取面板原生模式写入 `defScreenW/H`，对大屏 RGSS1 启用 `enableHires=true` + `framebufferScalingFactor=1.6`，以真实 1024×768 帧缓冲等比铺满上屏、无裁切与二次缩放失配；启动前清理抢占上屏的 CananaFileManager `menu.py` / 桥接 / 启动器并通过 `/run/banana/game.pid` 完成 DRM 让屏。
+- **掌机功能键补齐**：新增 `bin/gen-keybindings.py` 生成 mkxp-z 原生 `keybindings.mkxp<VER>`，追加 SELECT→Ctrl+Shift、START→F8、F(Guide)→F5，覆盖 `Input::CTRL/SHIFT/F8/F5`；原有 A/B/X/Y/L/R、十字键、L3/R3、R2 4x 与 F+Start 退出保持不变。
+- **RGSS1 / Ruby 1.8 全脚本兼容链（012–020）**：新增 9 个字节级保真 `preloadScript` 补丁（裸 `else`→`ensure`、1.8 语法与非法 UTF-8 字节、AST 改写顶层 `@ivar`/`@@cvar`、`Thread.critical=` 垫片、Windows DLL/内存挂钩兼容、缺失 `alias update` 与 `Input.update` 递归、`Object#id` 别名），使《魔力宝贝单机版》477 脚本全量编译 0 失败、加载仿真 0–398 零异常。
+- **性能修复（021-gc-tune.rb）**：改写游戏自带 `004:RM内存自动清理脚本`，每秒全量 GC 改为 30 秒增量 GC，消除 MRI Ruby 3.1 GVL 下周期性顿挫；GC 线程 CPU 16% 单核 → 0，会话日志 1415 行 → 152~464 行。
+- **创建角色 OOM 闪退修复（022-minimap-memfix.rb）**：替换 `295:小地图★改~~~~~#make_all_map`，直接画到 640×640 目标并跳过被覆盖图块层，去掉 3200×3200 临时位图（约 82MB）与 3 万次双写 blt；真机峰值 shmem 461MB（触发内核 OOM killer）→ 252MB，稳定 193~219MB。
+- **启动器与视口细节**：缩小上屏封面下文字号；`002-viewport-dispose.rb` 改为仅 RGSS3 生效，修复《King Exit》中途 `disposed sprite` 闪退且不打断 XP 释放链。
+- 打包脚本 `packaging/build-package.sh` 过滤 `*.bak*` 备份文件，安装包仅包含 21 个有效前置补丁。
+
 ## [0.3.1] - 2026-12-28
 
 ### 双屏启动器：中英双语、首次选语言、封面与简介库补全

@@ -7,9 +7,13 @@ preloadScript，在游戏脚本之前执行（用来做引擎级兜底）：
                        POCKETRM_SAVE_DIR 下），避免音量类设置读到 0 导致整局无声。
 - 001-ruby18-attrs.rb  容忍 Ruby 1.8 时代的 attr_accessor :$name 写法（Ruby 3.1 会抛
                        NameError: invalid attribute name），忽略 "$" 开头的属性名。
-- 002-viewport-dispose.rb 释放 Viewport 时同步释放仍挂在其上的未释放 Sprite，避免孤儿
-                       Sprite 在 mkxp-z prepareDraw 阶段访问已释放 Viewport 抛
-                       RGSSError: disposed viewport（如 King Exit 新游戏转场闪退）。
+- 002-viewport-dispose.rb 释放 Viewport 时把仍挂在其上的未释放 Sprite 用 viewport=nil
+                       安全脱离并隐藏（不 dispose 对象），避免孤儿 Sprite 在 mkxp-z
+                       prepareDraw 阶段访问已释放 Viewport 抛 RGSSError: disposed viewport，
+                       同时避免提前 dispose 导致游戏后续 dispose 链抛 disposed sprite
+                       （如 King Exit 145:XPスタイルリフォーム:798 战斗结束中途闪退）。
+                       v3 起仅在 RGSS3（POCKETRM_RGSS_VER=3，由 launch-game.sh 导出）生效；
+                       RGSS1 下 mkxp-z 本会自动释放挂载 Sprite，脱离反而打断 XP 释放链。
 - 003-volume-osd.rb     游戏内音量 OSD：监听系统音量守护写入的 /run/banana/osd，音量变化时
                        在游戏画面顶部弹出蓝色喇叭音量条 2.5 秒（不抢按键、不改音量；可用
                        环境变量 POCKETRM_VOLUME_OSD=0 关闭）。
@@ -25,5 +29,28 @@ preloadScript，在游戏脚本之前执行（用来做引擎级兜底）：
                        游戏退出后由 launch-game.sh 调 auto-cover.py --compose-snap
                        合成标准 320x448 封面。已有封面时该环境变量为空，补丁零开销不启用。
 
+- 007-trgssx-text.rb   游戏用 KGC::BitmapExtension / TRGSSX.dll 接管 draw_text 时
+                       （mkxp-z 下 DLL 被桩成空操作，对话框有框无字、字宽为 0），
+                       在首次 Input.update 把 draw_text/text_size 还原为游戏保留的
+                       原生 _draw_text/_text_size，字体继续走 fontSub。
+
 注意 patches/ 同时是 mkxp-z 的虚拟文件系统覆盖层，所以这里的 .rb 会先于游戏目录被
 搜索；不要用和游戏文件同名的文件名。
+008-rgd-config-compat.rb  RGD 播放器专有方法兼容（Graphics#vsync、Font#default_pixel/#pixel、Input 按键映射读写/名称、字体家族名映射、保持掌机全屏、存档截图 Bitmap Marshal 序列化），修复 Deteriorate1（化鬼）启动 NoMethodError
+009-font-auto-map.rb  通用自带字体别名自动解析（扫描 Fonts/*.ttf、*.otf 的 name 表，仅在引擎找不到原字体名时把文件名/中文名/全名映射到已登记的家族名，支持 Font.default_name、Font#name、Font.new、Font.exist?）
+010-text-color-white.rb  Eagle 消息脚本文字颜色统一为不透明白色（仅覆盖 MESSAGE_EX.text_color，避免自定义皮肤调色板像素透明/过暗导致对话关键字和选项文字隐形）
+- 015-rgss1-nil-self.rb  RGSS1(XP) 顶层 self=nil 兼容：mkxp-z 为还原 XP 语义把 topSelf 设为 nil，MRI Ruby 3.x 的 nil 已冻结，游戏顶层 @ivar 读写会抛 FrozenError / NoMethodError（魔力宝贝 004:RM内存自动清理脚本:19、280:自动战斗1:96 `for i in @skill_set_1`）；仅在 POCKETRM_RGSS1_NIL_SELF=1（launch-game.sh 对 RGSS1 设置）时，用 MRI 内置 RubyVM::AbstractSyntaxTree（掌机 mkxp-z 无 Ripper#lex）精确定位 class/module/def/sclass 之外的 :IVAR/:IASGN 节点，把 $RGSS_SCRIPTS 中所有顶层 @ivar 改写成 $pocketrm_top_<name>，类/方法体内、字符串与注释一律不动；按 ASCII-8BIT 处理 GBK/Shift_JIS 字节逐字节不变。排在所有语法/编码补丁之后（015）执行，确保 AST 能解析全部脚本。
+- 012-ruby18-bare-else.rb Ruby 1.8 裸 else（无 rescue 的 begin/else）兼容：MRI Ruby 3.x 报 SyntaxError "else without rescue is useless"（魔力宝贝 131:物品完美美化版:107/304 与 132:物品完美美化版1:261）；仅把匹配到确切上下文的裸 else 改为 ensure，块嵌套与运行顺序保持不变，按 ASCII-8BIT 保留原字节。
+- 013-ruby18-syntax.rb  Ruby 1.8 遗留语法兼容：缩进的 =end 块注释结束符归零到行首；反斜杠+CRLF 续行与方法括号参数合并（激活码类脚本 File.open\ + ("注册码.txt","r")）；去掉 ".method (a, b)" 方法名与左括号间空格（AVI播放器 $MP_keybd.call (...)）；去掉 "when expr:" 行尾冒号（特技效果）。按 ASCII-8BIT 处理，GBK/Shift_JIS 字节逐字节不变。
+- 014-invalid-utf8-sequence.rb 非法 UTF-8 字节序列兼容：mkxp-z 把默认内外部编码设为 UTF-8 并给脚本打 UTF-8 标签，Ruby 3.x 对 UTF-8 编码的代理区字节（ED A0 B5 ...）报 SyntaxError "invalid multibyte char (UTF-8)"（魔力宝贝 229:星球大战:58 致谢文本）；仅把合法脚本跳过，对非法序列逐段替换为 U+FFFD 并恢复原编码标签，其余字节原样保留。
+- 016-ruby18-toplevel-cvar.rb Ruby 1.8 顶层 singleton class 类变量兼容：Ruby 1.8 允许顶层 `class << Graphics` 中使用 `@@gif_sprites`（魔力宝贝 319:GIFSprite:613/631/637/644/652），MRI Ruby 3.x 报 RuntimeError "class variable access from toplevel"；用内置 AST 只改写顶层 :SCLASS（不在 class/module/def 内）子树中的 :CVAR/:CVASGN 为 `$pocketrm_cvar_<name>`，正常类/模块中的类变量不动，ASCII-8BIT 保留 GBK 字节。
+- 017-ruby18-thread-critical.rb Ruby 1.8 Thread.critical 兼容：MRI Ruby 1.9+ 移除了 Thread.critical / Thread.critical=（由 GVL 统一调度），魔力宝贝 319:GIFSprite:621/623 的 `Graphics.update_critical` 仍会调用；仅在缺失时给 Thread 单例安装空操作垫片，其它线程行为不变。
+- 018-windows-dll-compat.rb Windows 专用 DLL/内存挂钩兼容：魔力宝贝 385:Base / 424:Base（Fux2::Win32Tools）在 init 里查 `GetModuleHandle("RGSS103J.dll")`，Linux mkxp-z 下 000 桩返回 0 触发 `raise 'wrong dll file'` 阻断加载；386:Sushi / 425:Sushi 随后按该基址注入机器码。本补丁仅对已 stub 的 Win32API 让 GetModuleHandle/GetProcAddress/VirtualProtect/WriteProcessMemory/GetSystemMetrics/OnFocus 返回安全非零占位值（内存写入仍是空操作，OnFocus 返回 1 避免 325:_Start 屏蔽全部按键），并停用 405:对话导出工具顶层 `dialog.export_all_dialogs` 与 `exit`（否则游戏加载完立即退出）。
+- 019-alias-update-compat.rb RGSS1 缺失 alias 目标与 Input.update 递归兼容：魔力宝贝 289:----打卡窗体---- 的 `Scene_Rwch` 与 390/403/406/410:完整鼠标系统的 `Window_Selectable_gm` 在 RGSS1(XP) 下无 `update` 方法，alias 抛 NameError；在对应 alias 前插入空 `update` 定义。同时 007-trgssx-text.rb 对 Input.update 的 prepend 钩子与游戏脚本 `alias`/`method(:update)` 包装形成自递归（SystemStackError）；把该钩子改为首次恢复 Bitmap 文本后直接调用捕获时的原始 update 方法，不再 `super` 回后续包装（对所有游戏生效，行为等价）。
+- 020-ruby18-object-id.rb Ruby 1.8 Object#id 兼容：MRI Ruby 1.9+ 移除了 Object#id（旧版等价于 object_id，nil.id 为 4）；魔力宝贝 272:人物跟随:124 在队伍未满 5 人时对空位 nil 调用 `actor.id <= 30`，进新游戏时抛 NoMethodError。仅在宿主缺少 :id 时给 Object 安装 `alias id object_id`，自定义 id 方法（Game_Actor 等）不受影响。
+- 021-gc-tune.rb 魔力宝贝性能修复（抑制高频全量 GC）：脚本 004:RM内存自动清理脚本（Scripts.rxdata 第 4/447 项，第 414 项为 =begin 注释副本）默认 GC_FREQ=1 启动后台线程每秒执行一次全量 GC.start，并在 Graphics.transition/freeze 叠加 GC.start；在 MRI Ruby 3.1 GVL 下每次全量 GC 独占逻辑线程约 100~160ms，实测 GC 线程占 16% 单核 CPU，导致周期性顿挫与整体运行缓慢。本补丁仅改写这两处有效脚本（跳过注释副本）：GC_FREQ 1→30、GC_TRANSITION true→false、GC.start→GC.start(full_mark: false, immediate_sweep: false) 增量 GC，平滑帧时间。按字节替换保留原编码，477 脚本全量编译 0 失败。
+- 上屏 1024x768 原生分辨率定版（引擎配置，无需 Ruby 补丁）：launch-game.sh 从 KMS 读面板原生模式写入 mkxp.json 的 defScreenW/defScreenH（1024x768），并对 RGSS1 启用 enableHires=true + framebufferScalingFactor=SCREEN_W/640（1.6）。引擎以真实 1024x768 帧缓冲渲染，把脚本的 640x480 逻辑坐标等比放大 1.6 倍铺满整块上屏，画面完整、无裁切、无黑横条纹与二次缩放失配；游戏自带 mkxp.json 不得覆盖这几项。注意不能只设 defScreenW/H 而关闭 enableHires：那样帧缓冲仍为 640x480，游戏中按 1024x768 布置的标题/立绘会被放大裁切（真机抓帧证实）。enableHires 在缺少 Hires/ 高清素材时会产生 No high-res / GAME BUG: setPixel 等告警日志与额外绘图开销，主性能瓶颈已由 021-gc-tune.rb 消除每秒全量 GC 解决。
+另外 launch-game.sh 在启动引擎前会停止抢占上屏的 CananaFileManager menu.py / 桥接等进程，并向 banana-ui 声明本游戏 PID（/run/banana/game.pid）以让出上屏 DRM，避免上屏显示其他应用界面或报 kmsdrm not available。
+与 012–020 配合后魔力宝贝 477 个脚本在真机等价 UTF-8 模式下全量编译 0 失败（compat-check.rb），离线全量加载仿真 0–398 号脚本 0 异常并进入 399:Main 主循环（compat-sim/simulate.rb）。
+- 掌机功能键补齐（引擎原生键位表，无需 Ruby 补丁）：mkxp-z 默认手柄绑定只覆盖方向/A/B/X/Y/L/R，不含 Ctrl/Shift/F5..F9，而魔力宝贝脚本用到 Input::CTRL（292/401 对话高速跳过）、Input::SHIFT（380 商店 SHIFT+确定成交）、Input::F8（260 自动存档、437 设置菜单）、Input::F5（091/105 截图）。bin/gen-keybindings.py 在每次启动时生成 $SAVE/data/PocketRM/$ID/keybindings.mkxp<VER>（引擎 customDataPath 读取），保留全部默认绑定并追加 SELECT→Ctrl+Shift、START→F8、F(Guide)→F5；物理 A=确定(C)、B=取消(B)、X=地图/冲刺(A)、Y=附加(X)、L/R=翻页、十字键/左摇杆=方向、L3/R3=Y/Z 均不变，R2 4x 快进与 F+Start 退出仍由 pocketrm-hotkeys.py 处理。RG DS Plus 实机 evdev→SDL→RGSS 全链路注入验证通过。
+- 022-minimap-memfix.rb 创建角色确认后进入地图 OOM 闪退修复：295:小地图★改~~~~~ 的 make_all_map 原先先创建整张地图 32 倍尺寸的临时位图（地图 903 为 100x100 格 → 3200x3200，enableHires 下含孪生位图约 82MB），逐格 3 层 blt（30000 次、hires 双写 60000 次 GL draw），再 stretch_blt 缩小到 640x640；Panfrost 驱动瞬态 GEM BO 回收跟不上分配，shmem 从 95MB 冲到 461MB 触发内核 OOM killer 杀掉 mkxp-z（dmesg: rgss invoked oom-killer / Out of memory: Killed process mkxp-z）。本补丁按字节精确替换该方法：直接创建缩小后的目标位图，逐格 stretch_blt 到对应 6x6/7x7 小格，并从 z=2 向下遍历遇到首个有效图块即 break（跳过被覆盖底层）。视觉等价，临时纹理 82MB→约 3MB；实机创建角色并进入地图 903 峰值 shmem 461MB→252MB，稳定在 193~219MB，可用内存 302MB，无任何脚本异常，1024x768 画面不变。

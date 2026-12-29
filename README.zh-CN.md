@@ -15,10 +15,10 @@
 
 > **非官方声明。** PocketRM 是一款面向 BananaOS 的非官方应用，并非由 BananaOS 开发者制作、认可或支持，也不与其存在任何关联。支持与问题反馈请提交到本项目自己的 [issue 追踪器](https://github.com/xboo1985/PocketRM/issues)，而非 BananaOS 项目。
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.1"><strong>v0.3.1 · 正式版</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.2"><strong>v0.3.2 · 正式版</strong></a> · BananaOS 0.8.1</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.1/PocketRM-v0.3.1-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.4 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="#rtp-资源包可选">RTP 资源包</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.2/PocketRM-v0.3.2-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.4 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="#rtp-资源包可选">RTP 资源包</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
 </p>
 
 ## 这是什么
@@ -52,6 +52,17 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 - **系统货架图标 + 幂等安装/卸载** —— `install.sh` 逐字节保留地把 `[rpgss]` 合并进 `systems.conf`，用 `shelf-icon.py` 把 `icons.rpgss` 写入当前主题 json，并在两卡创建 RTP 目录。`uninstall.sh` 反向还原注册并移除应用，游戏、存档与封面全部保留。
 - **安装无需编译器** —— 辅助脚本全部是纯 Python 3 + ctypes，无 pip 依赖。
 
+## v0.3.2 最近修改（2026-12-30）
+
+基于 **RG DS Plus / BananaOS 0.8.1 真机验证**（RPG Maker XP《魔力宝贝单机版》477 个脚本、《King Exit》）的适配与稳定性定版：
+
+- **上屏 1024×768 原生分辨率定版** —— `launch-game.sh` 从 KMS（`card0-DSI-2/modes`）读取面板原生模式，写入 `mkxp.json` 的 `defScreenW/H=1024×768`，并对大屏 RGSS1 游戏启用 `enableHires=true` + `framebufferScalingFactor=1.6`（`1024/640`）。引擎以真实 1024×768 帧缓冲渲染，把脚本的 640×480 逻辑坐标等比放大 1.6 倍铺满上屏，无裁切、无黑边、无二次缩放失配；不能只设 `defScreenW/H` 而关闭 `enableHires`（那样帧缓冲仍为 640×480，按 1024×768 布置的标题立绘会被放大裁切，已由真机抓帧证实）。启动前同时清理抢占上屏的 CananaFileManager `menu.py` / 双屏桥接 / 启动器等进程，并向 `/run/banana/game.pid` 声明本游戏 PID 完成 DRM 让屏。
+- **掌机功能键补齐（引擎原生键位表）** —— 新增 `bin/gen-keybindings.py`，每次启动生成 mkxp-z 原生 `keybindings.mkxp<VER>`，保留全部默认绑定并追加 **SELECT→Ctrl+Shift**、**START→F8**、**F(Guide)→F5**，覆盖游戏脚本使用的 `Input::CTRL` / `SHIFT` / `F8` / `F5`；A/B/X/Y/L/R、十字键、L3/R3、R2 四倍快进与 F+Start 退出不变，实机 evdev→SDL→RGSS 全链路验证通过。
+- **Ruby 1.8 / RGSS1 脚本兼容补丁链（012–020）** —— 新增 9 个字节级保真 `preloadScript` 补丁（`$RGSS_SCRIPTS` 全程按 ASCII-8BIT 处理，GBK / Shift_JIS 原字节不变）：裸 `else`→`ensure`、Ruby 1.8 遗留语法与非法 UTF-8 字节序列、基于内置 AST 的顶层 `@ivar` / 顶层 `@@cvar` 改写（Ruby 3.1 冻结顶层 `self=nil`）、`Thread.critical=` 空操作垫片、Windows DLL/内存挂钩兼容、缺失 `alias update` 与 `Input.update` 递归修复、`Object#id`→`object_id` 别名。离线校验：477/477 脚本全量编译 0 失败，全量加载仿真 0–398 零异常进入 `399:Main`。
+- **性能优化：抑制高频全量 GC（021-gc-tune.rb）** —— 改写游戏自带 `004:RM内存自动清理脚本`（`GC_FREQ 1→30`、`GC_TRANSITION true→false`、`GC.start` 改增量 `full_mark: false, immediate_sweep: false`），消除 MRI Ruby 3.1 GVL 下每秒一次约 100~160ms 的全量 GC 停顿；GC 线程 CPU 从 16% 单核降至 0，会话日志 1415 行 → 152~464 行。
+- **创建角色 OOM 闪退修复（022-minimap-memfix.rb）** —— 按字节替换 `295:小地图★改~~~~~#make_all_map`：直接画到 640×640 目标位图、逐格 `stretch_blt` 并在 z=2 向下遇到首个有效图块即停，去掉 3200×3200 临时位图（hires 下含孪生位图约 82MB）与 3 万次双写 blt。此前 Panfrost 瞬态 GEM BO 积压使 shmem 冲到 461MB 触发内核 OOM killer 杀进程；实机峰值 **461MB → 252MB**，稳定 193~219MB，顺利进入地图 903，1024×768 画面与视觉效果不变。
+- **启动器与视口细节** —— 缩小 `bin/pocketrm-picker.py` 上屏封面下文字号；`002-viewport-dispose.rb` 改为仅 RGSS3 生效，不再打断 XP 的 Sprite 释放链，修复《King Exit》中途 `disposed sprite` 闪退。
+
 ## 启动器界面预览
 
 以下图片全部来自 **QEMU BananaOS 模拟环境中的启动器实渲染截图**（测试游戏条目与自动封面仅作界面演示，非合成示意图）：
@@ -81,7 +92,7 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 
 在 **RG DS / RG DS Plus**（BananaOS 0.8.1）上：
 
-1. 下载 [v0.3.1 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.1/PocketRM-v0.3.1-BananaOS-aarch64.zip)；
+1. 下载 [v0.3.2 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.2/PocketRM-v0.3.2-BananaOS-aarch64.zip)；
 2. 解压到第一张卡的 **`/data/store` 目录**。ZIP 顶层直接是 `apps/` 和 `tiles/`，没有 `store/` 外层，也没有 `roms/ports/`；
 3. 若手动解压，建议再运行一次 `sh /data/store/install.sh`（自动补可执行权限并注册）；打开 **PocketRM** 磁贴，`launch.sh` 也会自动补注册并进入双屏启动器（首次打开先选中文或 English），系统货架「RPG Maker」行里的单个游戏图标仍是选中直启；
 4. 把你自己的 RPG Maker XP / VX / VX Ace 游戏**文件夹**（含 `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`）或 `.zip` 包放到任意一张卡的 `roms/rpgss/`。ZIP 不含任何商业游戏；
@@ -142,6 +153,7 @@ Release 附件（KADOKAWA/Enterbrain 官方 RTP 原样重新打包）：
 | X | 附加键（X 键） |
 | L / R | 上一页 / 下一页 |
 | **R2（按住）** | **4 倍快进**（右上角显示 `▶▶ 4x` 角标，松开恢复 1x；可用 `POCKETRM_FF=0` 关闭） |
+| SELECT / START / F | 额外功能键 `Ctrl+Shift` / `F8` / `F5`（由 `bin/gen-keybindings.py` 生成原生键位表，供脚本菜单、自动存档、截图使用） |
 | 物理音量键 | 调节系统音量并在游戏画面上显示系统音量条 OSD |
 | 十字键 | 方向 |
 | **F + Start**（同时按住） | 强制退出并回到货架（单按 F 或 L2 不会退出） |
@@ -181,6 +193,7 @@ PocketRM/
 │   ├── install-package.sh        # ZIP 根目录的手动安装脚本
 │   ├── app/
 │   │   ├── launch.sh / launch-game.sh / install.sh / uninstall.sh
+│   │   ├── bin/gen-keybindings.py    # mkxp-z 原生手柄键位表生成
 │   │   ├── bin/merge-systems.py  # [rpgss] 段安全合并 / 移除
 │   │   ├── bin/auto-cover.py     # 标题图提取封面 + 游戏内截图合成封面
 │   │   ├── bin/pocketrm-picker.py    # 双屏游戏墙启动器（中/英双语、设置页）

@@ -36,6 +36,7 @@ except Exception:
 
 W, H = 640, 480
 FONT_PATH = "/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf"
+UI_FONT_SCALE = 1.5
 ROOTS = ["/data/roms/rpgss", "/run/sd2/roms/rpgss"]
 SAVE_ROOT = "/run/sd2/roms/savestates/rpgss"
 INDEX_PATH = "/data/roms/rpgss/.pocketrm-cache/index.json"
@@ -165,6 +166,7 @@ class Canvas:
     _fonts = {}
     _textsurf = {}
     _checker = {}
+    _carts = {}
 
     def __init__(self, w=W, h=H):
         self.w, self.h = w, h
@@ -172,9 +174,12 @@ class Canvas:
         self.clear(BG)
 
     def font(self, size):
+        # 界面字体统一放大 2 倍：12px 像素字按整数倍 24px 渲染保持锐利，
+        # text_size / wrap / ellipsis / text_right / text_center 全部自动按放大后宽度计算。
         f = Canvas._fonts.get(size)
         if f is None:
-            f = _ttf.TTF_OpenFont(FONT_PATH.encode(), size)
+            px = max(1, int(round(size * UI_FONT_SCALE)))
+            f = _ttf.TTF_OpenFont(FONT_PATH.encode(), px)
             Canvas._fonts[size] = f
         return f
 
@@ -236,7 +241,7 @@ class Canvas:
                 self.font(size), s.encode("utf-8"),
                 SDL_Color(color[0], color[1], color[2], 255))
             Canvas._textsurf[key] = ts
-            if len(Canvas._textsurf) > 512:
+            if len(Canvas._textsurf) > 256:
                 Canvas._textsurf.pop(next(iter(Canvas._textsurf)))
         r = sdl_rect(x, y, 0, 0)
         _sdl.SDL_UpperBlit(ts, None, self.s, ctypes.byref(r))
@@ -274,6 +279,59 @@ class Canvas:
         if cur:
             lines.append(cur)
         return lines
+
+    def poster(self, path, x, y, w, h, fallback_icon=""):
+        """纯竖版封面：等比完整缩放居中（不裁切、不压暗、无模糊铺底、无卡带壳），
+        预缩放成表面缓存，外圈只画 1px 细边框。缺封面时框内放系统图标兜底。"""
+        w, h = int(w), int(h)
+        src_path = path if (path and os.path.isfile(path)) else ""
+        if not src_path and fallback_icon and os.path.isfile(fallback_icon):
+            src_path = fallback_icon
+        st_m = st_size = 0
+        if src_path:
+            try:
+                st = os.stat(src_path)
+                st_m, st_size = st.st_mtime, st.st_size
+            except OSError:
+                pass
+        # 以 320:448 竖版比例框定封面外框，整页上下左右对齐
+        ph = h
+        pw = int(round(h * 320.0 / 448.0))
+        px = int(x) + (w - pw) // 2
+        py = int(y)
+        key = (src_path, st_m, st_size, pw, ph)
+        master = Canvas._carts.get(key)
+        if master is not None:
+            Canvas._carts.pop(key, None)
+            Canvas._carts[key] = master
+        else:
+            if _img is None:
+                return False
+            master = surf(pw, ph)
+            _sdl.SDL_SetSurfaceBlendMode(master, 0)
+            _sdl.SDL_FillRect(master, None, rgb((20, 24, 28)))
+            art = _img.IMG_Load(src_path.encode()) if src_path else None
+            if art:
+                ss = ctypes.cast(art, ctypes.POINTER(SDL_Surface)).contents
+                aw, ah = ss.w, ss.h
+                if aw > 0 and ah > 0:
+                    k = min(pw / aw, ph / ah)
+                    dw, dh = max(1, int(round(aw * k))), max(1, int(round(ah * k)))
+                    _sdl.SDL_SetSurfaceBlendMode(art, 0)
+                    _sdl.SDL_UpperBlitScaled(
+                        art, None, master,
+                        ctypes.byref(sdl_rect((pw - dw) // 2, (ph - dh) // 2, dw, dh)))
+                _sdl.SDL_FreeSurface(art)
+            _sdl.SDL_SetSurfaceBlendMode(master, SDL_BLENDMODE_BLEND)
+            Canvas._carts[key] = master
+            while len(Canvas._carts) > 24:
+                _, old = Canvas._carts.popitem(last=False)
+                _sdl.SDL_FreeSurface(old)
+        self.frame(px - 1, py - 1, pw + 2, ph + 2, LINE, 1)
+        _sdl.SDL_SetSurfaceBlendMode(master, SDL_BLENDMODE_BLEND)
+        _sdl.SDL_UpperBlit(master, None, self.s,
+                           ctypes.byref(sdl_rect(px, py, pw, ph)))
+        return True
 
     def image(self, path, x, y, w, h, mode="fit"):
         """贴图；mode=fit 等比缩放居中，fill 等比铺满并裁剪居。带小 LRU 缓存避免重绘反复解码 PNG。"""
@@ -1020,28 +1078,32 @@ def filter_labels():
 
 
 COLS, ROWS = 4, 2
-CELL_W, CELL_H, GAP, MARGIN = 150, 196, 6, 10
-COVER_H = 140
+CELL_W, CELL_H, GAP, MARGIN = 150, 186, 6, 10
+COVER_H = 136
+COVER_CAPTION_SIZE = 8  # 12px 原生像素字：150px 宽封面格可容纳更多标题
 
 
 def top_screen(games, sel=0, page=1, filt=0):
     c = Canvas()
     c.checker(0, 0, W, H)
-    # 顶栏
-    c.rect(0, 0, W, 40, (15, 18, 21))
-    c.rect(0, 39, W, 1, LINE)
-    c.frame(10, 8, 132, 24, ACC, 2)
-    c.text(18, 13, "PocketRM", 12, ACC)
-    c.text(96, 14, "v" + APP_VERSION, 12, DIM)
+    # 顶栏（2 倍字：高 50）
+    c.rect(0, 0, W, 50, (15, 18, 21))
+    c.rect(0, 49, W, 1, LINE)
+    logo_w = c.text_size("PocketRM", 12)[0] + 22
+    c.frame(10, 7, logo_w, 36, ACC, 2)
+    c.text(21, 13, "PocketRM", 12, ACC)
+    ver_s = "v" + APP_VERSION
+    ver_x = 10 + logo_w + 10
+    c.text(ver_x, 13, ver_s, 12, DIM)
     chips = [(lb, i == filt) for i, lb in enumerate(filter_labels())]
-    x = 156
+    x = ver_x + c.text_size(ver_s, 12)[0] + 14
     for label, on in chips:
-        w = c.text_size(label, 12)[0] + 20
-        c.rect(x, 9, w, 22, (38, 32, 16) if on else (22, 26, 30))
-        c.frame(x, 9, w, 22, ACC if on else LINE, 1)
-        c.text_center(x + w // 2, 14, label, 12, ACC if on else DIM)
-        x += w + 6
-    c.text_right(W - 12, 14, tr("%d 个游戏", "%d games") % len(games), 12, DIM)
+        w = c.text_size(label, 12)[0] + 24
+        c.rect(x, 8, w, 34, (38, 32, 16) if on else (22, 26, 30))
+        c.frame(x, 8, w, 34, ACC if on else LINE, 1)
+        c.text_center(x + w // 2, 13, label, 12, ACC if on else DIM)
+        x += w + 8
+    c.text_right(W - 12, 13, c.ellipsis(tr("%d 个游戏", "%d games") % len(games), 170, 12), 12, DIM)
 
     per = COLS * ROWS
     start = (page - 1) * per
@@ -1049,25 +1111,24 @@ def top_screen(games, sel=0, page=1, filt=0):
     for i, g in enumerate(chunk):
         col, row = i % COLS, i // COLS
         x0 = MARGIN + col * (CELL_W + GAP)
-        y0 = 46 + row * (CELL_H + 8)
+        y0 = 52 + row * (CELL_H + 6)
         idx = start + i
         is_sel = (idx == sel)
         c.rect(x0, y0, CELL_W, CELL_H, PANEL)
-        if g["cover"]:
-            c.image(g["cover"], x0, y0, CELL_W, COVER_H, "fill")
-            c.rect(x0, y0, CELL_W, COVER_H, (0, 0, 0), 110)
-            cw = int(COVER_H * 320 / 448)
-            c.image(g["cover"], x0 + (CELL_W - cw) // 2, y0, cw, COVER_H, "fit")
-        else:
-            c.rect(x0, y0, CELL_W, COVER_H, (26, 30, 34))
-            c.text_center(x0 + CELL_W // 2, y0 + COVER_H // 2 - 14, tr("缺封面", "No Cover"), 12, FAINT)
-            c.text_center(x0 + CELL_W // 2, y0 + COVER_H // 2 + 4, tr("启动时生成", "Auto on launch"), 12, FAINT)
-        c.text(x0 + 7, y0 + COVER_H + 10,
-               c.ellipsis(g["title"], CELL_W - 14, 12), 12, ACC if is_sel else TXT)
-        meta = "%s · %s" % (card_label(g["card"]), human(g["size"]))
-        c.text(x0 + 7, y0 + COVER_H + 32, meta, 12, DIM)
-        if g["saves"]:
-            c.text_right(x0 + CELL_W - 6, y0 + COVER_H + 32, tr("%d档", "%d sv") % g["saves"], 12, FAINT)
+        # 纯竖版封面：不带卡带壳、不带模糊底，等比完整显示
+        icon_fallback = os.path.join(_ASSETS_DIR, "icon.png")
+        c.poster(g["cover"], x0, y0, CELL_W, COVER_H, fallback_icon=icon_fallback)
+        c.text(x0 + 6, y0 + COVER_H + 4,
+               c.ellipsis(g["title"], CELL_W - 12, COVER_CAPTION_SIZE),
+               COVER_CAPTION_SIZE, ACC if is_sel else TXT)
+        meta = "%s·%s" % (card_label(g["card"]), human(g["size"]).replace(" ", ""))
+        if (g["saves"] and
+            c.text_size(meta + "·" + tr("%d档", "%dsv") % g["saves"],
+                        COVER_CAPTION_SIZE)[0] <= CELL_W - 12):
+            meta += "·" + tr("%d档", "%dsv") % g["saves"]
+        c.text(x0 + 6, y0 + COVER_H + 22,
+               c.ellipsis(meta, CELL_W - 12, COVER_CAPTION_SIZE),
+               COVER_CAPTION_SIZE, DIM)
         if is_sel:
             c.frame(x0 - 1, y0 - 1, CELL_W + 2, CELL_H + 2, ACC, 2)
             for cx, cy, dx, dy in ((x0 - 1, y0 - 1, 1, 1), (x0 + CELL_W + 1, y0 - 1, -1, 1),
@@ -1077,13 +1138,13 @@ def top_screen(games, sel=0, page=1, filt=0):
                 c.rect(cx, min(cy, cy + 9 * dy), 3, 10, ACC_HI)
 
     pages = max(1, (len(games) + per - 1) // per)
-    dy = 458
-    dw = 16
-    x = (W - (pages * (dw + 6) - 6)) // 2
+    dy = 454
+    dw = 22
+    x = (W - (pages * (dw + 8) - 8)) // 2
     for i in range(pages):
         c.rect(x, dy, dw, 6, ACC if i + 1 == page else (60, 66, 72))
-        x += dw + 6
-    c.text_right(W - 12, dy - 4, tr("L/R 翻页  %d/%d", "L/R Page  %d/%d") % (page, pages), 12, DIM)
+        x += dw + 8
+    c.text_right(W - 12, dy - 12, tr("L/R 翻页  %d/%d", "L/R Page  %d/%d") % (page, pages), 12, DIM)
     return c
 
 
@@ -1268,26 +1329,26 @@ def bottom_screen(games, sel=0, screen="info", notice=""):
     g = games[sel] if games else {"title": "—", "rgss": 3, "card": 2, "size": 0,
                                   "path": "", "saves": 0, "save_last": 0,
                                   "rtp": False, "cover": "", "cache": ""}
-    c.rect(0, 0, W, 36, (15, 18, 21))
-    c.rect(0, 35, W, 1, LINE)
-    c.text(12, 11, tr("游戏信息", "Game Info"), 12, ACC)
-    c.text_right(W - 12, 11, tr("第 %d 个 / 共 %d 个", "#%d / %d") % (sel + 1 if games else 0, len(games)), 12, DIM)
+    c.rect(0, 0, W, 42, (15, 18, 21))
+    c.rect(0, 41, W, 1, LINE)
+    c.text(12, 9, tr("游戏信息", "Game Info"), 12, ACC)
+    c.text_right(W - 12, 9, tr("第 %d 个 / 共 %d 个", "#%d / %d") % (sel + 1 if games else 0, len(games)), 12, DIM)
 
     eng_lbl = g.get("engine_label") or ENGINE.get(g["rgss"], tr("未知引擎", "Unknown Engine"))
     if _CUR_LANG == "en":
         eng_lbl = eng_lbl.replace("未知引擎（非标准RGSS）", "Unknown Engine (Non-RGSS)").replace("（非RGSS）", " (Non-RGSS)")
-    c.text(12, 44, c.ellipsis(g["title"], W - 24, 24), 24, TXT)
-    c.text(12, 76, "%s · %s · %s" % (eng_lbl, card_label(g["card"]), human(g["size"])), 12, DIM)
-    c.text(12, 92, c.ellipsis(g["path"], W - 24, 12), 12, FAINT)
+    c.text(12, 48, c.ellipsis(g["title"], W - 24, 24), 24, TXT)
+    c.text(12, 100, c.ellipsis("%s · %s · %s" % (eng_lbl, card_label(g["card"]), human(g["size"])), W - 24, 12), 12, DIM)
+    c.text(12, 128, c.ellipsis(g["path"], W - 24, 12), 12, FAINT)
 
     desc, src = desc_for(g)
-    c.rect(12, 114, W - 24, 132, PANEL)
-    c.frame(12, 114, W - 24, 132, LINE, 1)
-    y = 124
-    for ln in c.wrap(desc, W - 44, 12)[:5]:
+    c.rect(12, 158, W - 24, 150, PANEL)
+    c.frame(12, 158, W - 24, 150, LINE, 1)
+    y = 163
+    for ln in c.wrap(desc, W - 44, 12)[:4]:
         c.text(22, y, ln, 12, TXT)
-        y += 21
-    c.text_right(W - 22, 114 + 132 - 20, c.ellipsis(src, 260, 12), 12, FAINT)
+        y += 26
+    c.text_right(W - 22, 278, c.ellipsis(src, 320, 12), 12, FAINT)
 
     # 数据行
     last = time.strftime("%m-%d %H:%M", time.localtime(g["save_last"])) if g["save_last"] else "—"
@@ -1297,16 +1358,15 @@ def bottom_screen(games, sel=0, screen="info", notice=""):
         rtp_txt = tr("%s 已就位", "%s RTP ready") % eng if g["rtp"] else tr("缺少 %s 资源", "Missing %s RTP") % eng
     else:
         rtp_txt = tr("非RGSS/无需RTP", "Non-RGSS (no RTP)") if g.get("engine_key") in ("MV", "MZ") else tr("未识别", "Unknown")
-    rows = [(tr("存档", "Saves"), tr("%d 个 · 最近 %s", "%d · last %s") % (g["saves"], last) if g["saves"] else tr("无存档", "No saves")),
+    rows = [(tr("存档", "Saves"), tr("%d 个 · %s", "%d · %s") % (g["saves"], last) if g["saves"] else tr("无存档", "No saves")),
             ("RTP", rtp_txt)]
-    y = 256
+    y = 316
     for i, (k, v) in enumerate(rows):
         x = 12 + (i % 2) * 312
         c.text(x, y, k, 12, FAINT)
-        c.text(x + 62, y, c.ellipsis(v, 230, 12), 12, TXT)
+        c.text(x + 74, y, c.ellipsis(v, 232, 12), 12, TXT)
 
-    # 体检行
-    y = 288
+    # 体检行（2x2 网格，给 2 倍字留出高度）
     evid = g.get("engine_evidence") or tr("未找到明确特征", "No clear signature found")
     if _CUR_LANG == "en":
         evid = evid.replace("未找到明确RGSS特征", "No clear RGSS signature")
@@ -1314,19 +1374,20 @@ def bottom_screen(games, sel=0, screen="info", notice=""):
               tr("封面", "Cover"), os.path.basename(g["cover"]) if g["cover"] else tr("缺，首次运行抓真实标题图", "Missing; captured on 1st launch")),
              (GRN if os.path.isdir(g["cache"]) else ORG,
               tr("缓存", "Cache"), tr("已解包", "Unpacked") if os.path.isdir(g["cache"]) else tr("首次启动时解包", "Unpacked on first launch")),
-             (GRN, tr("字体", "Fonts"), tr("引擎内置兜底 + 自带字体登记", "Built-in fallback + game fonts")),
+             (GRN, tr("字体", "Fonts"), tr("内置兜底+游戏字体", "Built-in+game fonts")),
              (ACC if g.get("engine_evidence") else ORG,
               tr("判据", "Engine"), evid)]
-    for color, k, v in items:
-        c.rect(12, y + 4, 6, 6, color)
-        c.text(24, y, k, 12, TXT)
-        c.text(68, y, c.ellipsis(v, W - 84, 12), 12, DIM)
-        y += 24
+    for i, (color, k, v) in enumerate(items):
+        cx = 12 + (i % 2) * 312
+        cy = 348 + (i // 2) * 30
+        c.rect(cx, cy + 9, 8, 8, color)
+        c.text(cx + 14, cy, k, 12, TXT)
+        c.text(cx + 86, cy, c.ellipsis(v, 216, 12), 12, DIM)
 
     if notice:
-        c.rect(12, 408, W - 24, 30, (72, 26, 22))
-        c.frame(12, 408, W - 24, 30, ORG, 1)
-        c.text(22, 417, c.ellipsis(notice, W - 44, 12), 12, ORG)
+        c.rect(12, 384, W - 24, 38, (72, 26, 22))
+        c.frame(12, 384, W - 24, 38, ORG, 1)
+        c.text(22, 391, c.ellipsis(notice, W - 44, 12), 12, ORG)
     key_bar(c, [("A", tr("启动", "Launch")), ("Y", tr("设置", "Settings")), ("X", tr("筛选", "Filter")),
                 ("B", tr("返回", "Back")), ("START", tr("退出", "Exit"))])
     return c
@@ -1336,6 +1397,7 @@ SETTINGS_PATH = "/data/store/apps/pocketrm/settings.json"
 DEFAULT_SETTINGS = {
     "language": "zh",
     "scale_mode": "nearest",
+    "font_scale": 1.25,
     "brightness": 60,
     "fps_limit": 60,
     "save_backup": True,
@@ -1357,7 +1419,7 @@ def load_settings():
         d = json.load(open(SETTINGS_PATH, encoding="utf-8"))
         if isinstance(d, dict):
             for k in cfg:
-                if k in d and type(d[k]) is type(cfg[k]):
+                if k in d and (type(d[k]) is type(cfg[k]) or (k == "font_scale" and isinstance(d[k], (int, float)))):
                     cfg[k] = d[k]
     except Exception:
         pass
@@ -1365,6 +1427,11 @@ def load_settings():
         cfg["language"] = "zh"
     if cfg["scale_mode"] not in ("nearest", "smooth"):
         cfg["scale_mode"] = "nearest"
+    try:
+        fs = float(cfg.get("font_scale", 1.25))
+        cfg["font_scale"] = min(FONT_SCALE_CHOICES, key=lambda x: abs(x - fs))
+    except Exception:
+        cfg["font_scale"] = 1.25
     cfg["brightness"] = max(20, min(100, int(cfg["brightness"])))
     if cfg["fps_limit"] not in (30, 60):
         cfg["fps_limit"] = 60
@@ -1384,9 +1451,10 @@ def save_settings(cfg):
         return False
 
 
-# 设置页布局常量（8 行：首行语言切换），绘制与触摸热区共用
-SET_Y0, SET_ROW_H, SET_ROW_STEP = 44, 30, 34
-SET_ADJUSTABLE_ROWS = (0, 2, 3, 4, 5)  # 支持左右调整或按 A 切换的行
+# 设置页布局常量（9 行：首行语言切换，第 4 行字体大小），绘制与触摸热区共用
+SET_Y0, SET_ROW_H, SET_ROW_STEP = 44, 32, 35
+FONT_SCALE_CHOICES = (1.0, 1.25, 1.33, 1.5)
+SET_ADJUSTABLE_ROWS = (0, 2, 3, 4, 5, 6)  # 支持左右调整或按 A 切换的行
 
 
 def settings_rows(cfg, thumb_count=0):
@@ -1395,12 +1463,26 @@ def settings_rows(cfg, thumb_count=0):
         (tr("语言", "Language"), lang_val, tr("A / ← → 切换", "A / ← →")),
         (tr("扫描目录", "Scan Library"), tr("卡1 + 卡2 · rpgss", "Card 1 + 2 · rpgss"), tr("A 重扫", "A: Rescan")),
         (tr("画面缩放", "Scale Mode"), tr("最近邻（锐利）", "Nearest (Sharp)") if cfg["scale_mode"] == "nearest" else tr("线性（平滑）", "Linear (Smooth)"), tr("A 切换", "A: Toggle")),
+        (tr("字体大小", "Font Scale"), font_scale_label(cfg.get("font_scale", 1.25)), tr("A / ← → 切换", "A / ← →")),
         (tr("下屏亮度", "Bottom Bright."), "%d%%" % cfg["brightness"], tr("← → 或 A", "← → or A")),
         (tr("上屏帧率上限", "Top FPS Limit"), "%d FPS" % cfg["fps_limit"], tr("A 切换", "A: Toggle")),
         (tr("存档自动备份", "Save Backup"), tr("开 · 启动前", "On · Pre-launch") if cfg["save_backup"] else tr("关", "Off"), tr("A 切换", "A: Toggle")),
         (tr("清理缩略图缓存", "Clear Thumb Cache"), tr("内存中 %d 张封面", "%d covers cached") % thumb_count, tr("A 执行", "A: Run")),
         (tr("生成诊断包", "Diagnostics Zip"), tr("日志 + 配置 + 体检", "Logs + config + info"), tr("A 执行", "A: Run")),
     ]
+
+
+def font_scale_label(val):
+    v = float(val)
+    pct = "%d%%" % round(v * 100)
+    tags = {
+        1.0: tr("原始", "Original"),
+        1.25: tr("适中", "Medium"),
+        1.33: tr("大字", "Large"),
+        1.5: tr("特大", "Extra Large"),
+    }
+    tag = tags.get(min(FONT_SCALE_CHOICES, key=lambda x: abs(x - v)), "")
+    return "%s · %s" % (pct, tag) if tag else pct
 
 
 def make_diag_bundle(games, cfg):
@@ -1437,30 +1519,31 @@ def settings_screen(games=None, sel=0, set_sel=0, cfg=None, msg="", thumb_count=
         cfg = DEFAULT_SETTINGS
     c = Canvas()
     c.checker(0, 0, W, H)
-    c.rect(0, 0, W, 36, (15, 18, 21))
-    c.rect(0, 35, W, 1, LINE)
+    c.rect(0, 0, W, 42, (15, 18, 21))
+    c.rect(0, 41, W, 1, LINE)
     rows = settings_rows(cfg, thumb_count)
-    c.text(12, 11, tr("设置", "Settings"), 12, ACC)
-    c.text_right(W - 12, 11, tr("第 %d / %d 项", "Item %d / %d") % (set_sel + 1, len(rows)), 12, DIM)
+    c.text(12, 9, tr("设置", "Settings"), 12, ACC)
+    c.text_right(W - 12, 9, tr("第 %d / %d 项", "Item %d / %d") % (set_sel + 1, len(rows)), 12, DIM)
     y = SET_Y0
     for i, (k, v, hint) in enumerate(rows):
         is_sel = (i == set_sel)
         c.rect(10, y, W - 20, SET_ROW_H, (38, 32, 16) if is_sel else PANEL)
         c.frame(10, y, W - 20, SET_ROW_H, ACC if is_sel else LINE, 1)
-        c.text(22, y + 9, k, 12, ACC if is_sel else TXT)
-        # 左标签最大占 ~190px（x=22..212），值列从 x=228 起，右列 hint 靠右对齐
-        max_vw = max(40, 618 - 18 - 236 - c.text_size(hint, 12)[0] + 6)
-        c.text(236, y + 9, c.ellipsis(v, max_vw, 12), 12, TXT if is_sel else DIM)
+        c.text(20, y + 4, c.ellipsis(k, 222, 12), 12, ACC if is_sel else TXT)
+        # 值列从 x=252 起；最大宽度按右侧 hint 实际宽度（已是放大后的尺寸）动态扣除
+        hint_w = c.text_size(hint, 12)[0] if hint else 0
+        max_vw = max(40, (W - 20) - 252 - hint_w - 12)
+        c.text(252, y + 4, c.ellipsis(v, max_vw, 12), 12, TXT if is_sel else DIM)
         if hint:
-            c.text_right(W - 22, y + 9, hint, 12, DIM)
+            c.text_right(W - 20, y + 4, hint, 12, DIM)
         y += SET_ROW_STEP
     if msg:
-        c.rect(12, 324, W - 24, 60, (20, 30, 22))
-        c.frame(12, 324, W - 24, 60, GRN, 1)
-        yy = 333
+        c.rect(12, 362, W - 24, 58, (20, 30, 22))
+        c.frame(12, 362, W - 24, 58, GRN, 1)
+        yy = 365
         for ln in c.wrap(msg, W - 44, 12)[:2]:
             c.text(22, yy, ln, 12, GRN)
-            yy += 22
+            yy += 26
     key_bar(c, [("A", tr("确认", "Confirm")), ("B", tr("返回", "Back")), ("START", tr("保存退出", "Save & Exit"))])
     return c
 
@@ -1471,24 +1554,30 @@ def langpick_screens(lang_sel=0):
     # ---- 上屏 ----
     t = Canvas()
     t.checker(0, 0, W, H)
-    t.rect(0, 0, W, 40, (15, 18, 21))
-    t.rect(0, 39, W, 1, LINE)
-    t.frame(10, 8, 132, 24, ACC, 2)
-    t.text(18, 13, "PocketRM", 12, ACC)
-    t.text_right(W - 12, 14, "Language Setup", 12, DIM)
-    t.text_center(W // 2, 64, "请选择语言 / Select Language", 24, TXT)
-    t.text_center(W // 2, 100, "欢迎使用 PocketRM · Welcome to PocketRM", 12, DIM)
+    t.rect(0, 0, W, 44, (15, 18, 21))
+    t.rect(0, 43, W, 1, LINE)
+    t.frame(10, 5, 152, 34, ACC, 2)
+    t.text(20, 11, "PocketRM", 12, ACC)
+    t.text_right(W - 12, 11, "Language Setup", 12, DIM)
+    t_title = t.ellipsis("选择语言 / Language", W - 32, 24)
+    t.text_center(W // 2, 50, t_title, 24, TXT)
+    th = t.text_size(t_title, 24)[1]
+    t_sub = t.ellipsis("欢迎使用 PocketRM · Welcome to PocketRM", W - 24, 12)
+    sy = 50 + th + 2
+    t.text_center(W // 2, sy, t_sub, 12, DIM)
+    sh = t.text_size(t_sub, 12)[1]
     for i, (name, sub, code) in enumerate(opts):
         x0 = 34 + i * 294
-        y0, cw, ch = 138, 278, 222
+        y0 = max(142, sy + sh + 8)
+        cw, ch = 278, max(200, 386 - y0)
         on = (i == lang_sel)
         t.rect(x0, y0, cw, ch, (38, 32, 16) if on else PANEL)
         t.frame(x0, y0, cw, ch, ACC if on else LINE, 3 if on else 1)
-        t.text_center(x0 + cw // 2, y0 + 48, name, 32, ACC if on else TXT)
-        t.text_center(x0 + cw // 2, y0 + 102, sub, 12, DIM)
-        t.text_center(x0 + cw // 2, y0 + 156,
-                      ("● 已选中 / Selected") if on else "○ 待选择 / Select", 12, ACC if on else FAINT)
-    t.text_center(W // 2, 400, "↑↓ / ←→  切换 Switch     A  确认 Confirm", 12, DIM)
+        t.text_center(x0 + cw // 2, y0 + 14, t.ellipsis(name, cw - 16, 32), 32, ACC if on else TXT)
+        t.text_center(x0 + cw // 2, y0 + 100, t.ellipsis(sub, cw - 16, 12), 12, DIM)
+        t.text_center(x0 + cw // 2, y0 + 152,
+                      t.ellipsis(("● 已选中 / Selected") if on else "○ 待选择 / Select", cw - 16, 12), 12, ACC if on else FAINT)
+    t.text_center(W // 2, 392, t.ellipsis("↑↓ / ←→  切换 Switch     A  确认 Confirm", W - 24, 12), 12, DIM)
     return t
 
 
@@ -1496,20 +1585,20 @@ def langpick_bottom_screen(lang_sel=0):
     opts = [("中文", "简体中文界面", "zh"), ("English", "English user interface", "en")]
     b = Canvas()
     b.checker(0, 0, W, H)
-    b.rect(0, 0, W, 36, (15, 18, 21))
-    b.rect(0, 35, W, 1, LINE)
-    b.text(12, 11, "首次启动 · First Launch", 12, ACC)
-    b.text_right(W - 12, 11, "PocketRM", 12, DIM)
-    y = 54
+    b.rect(0, 0, W, 42, (15, 18, 21))
+    b.rect(0, 41, W, 1, LINE)
+    b.text(12, 9, "首次启动 · First Launch", 12, ACC)
+    b.text_right(W - 12, 9, "PocketRM", 12, DIM)
+    y = 56
     for i, (name, sub, code) in enumerate(opts):
         on = (i == lang_sel)
-        b.rect(14, y, W - 28, 54, (38, 32, 16) if on else PANEL)
-        b.frame(14, y, W - 28, 54, ACC if on else LINE, 2 if on else 1)
-        b.text(32, y + 20, ("● " if on else "○ ") + name, 12, ACC if on else TXT)
-        b.text_right(W - 34, y + 20, sub, 12, DIM)
-        y += 68
-    b.rect(14, 198, W - 28, 190, PANEL)
-    b.frame(14, 198, W - 28, 190, LINE, 1)
+        b.rect(14, y, W - 28, 58, (38, 32, 16) if on else PANEL)
+        b.frame(14, y, W - 28, 58, ACC if on else LINE, 2 if on else 1)
+        b.text(30, y + 15, ("● " if on else "○ ") + name, 12, ACC if on else TXT)
+        b.text_right(W - 32, y + 15, sub, 12, DIM)
+        y += 70
+    b.rect(14, 198, W - 28, 222, PANEL)
+    b.frame(14, 198, W - 28, 222, LINE, 1)
     for j, ln in enumerate([
             "使用方向键选择语言，按 A 确认。",
             "Use arrow keys to choose and press A to confirm.",
@@ -1517,35 +1606,53 @@ def langpick_bottom_screen(lang_sel=0):
             "之后可在「设置」第 1 行随时切换。",
             "You can change it anytime in Settings.",
     ]):
-        b.text(28, 216 + j * 30, ln, 12, TXT if ln else DIM)
+        b.text(26, 214 + j * 36, b.ellipsis(ln, W - 56, 12) if ln else "", 12, TXT if ln else DIM)
     key_bar(b, [("A", "确认 / Select")])
     return b
 
 
-def key_bar_rects(c, items):
-    """与 key_bar 绘制同一坐标公式计算触摸热区：返回 [(x0, x1, label), ...]"""
-    rects = []
-    x = 12
+KEY_BAR_H = 54
+
+
+def _key_bar_layout(c, items):
+    """按键条绘制与触摸热区共用同一布局：返回 (badge列表, rects, item_spans)"""
+    laid = []
+    sum_item = 0
     for k, label in items:
-        tw = c.text_size(k, 12)[0]
-        w = max(18, tw + 12)
-        lw = c.text_size(label, 12)[0]
-        rects.append((x - 4, x + w + 6 + lw + 8, label))
-        x += w + 6 + lw + 14
-    return rects
+        kw, kh = c.text_size(k, 12)
+        lw, lh = c.text_size(label, 12)
+        bw, bh = max(30, kw + 16), kh + 10
+        iw = bw + 8 + lw
+        laid.append((k, label, kw, kh, lw, lh, bw, bh, iw))
+        sum_item += iw
+    n = len(laid)
+    gap = 22
+    if n > 1 and sum_item + gap * (n - 1) > W - 20:
+        gap = max(8, (W - 20 - sum_item) // (n - 1))
+    cy = H - KEY_BAR_H // 2
+    x = 10
+    badges, rects = [], []
+    for idx, (k, label, kw, kh, lw, lh, bw, bh, iw) in enumerate(laid):
+        by = cy - bh // 2
+        badges.append((x, by, bw, bh, kw, kh, k, label, lw, lh, cy))
+        rects.append((x - 4, x + iw + (gap // 2 if idx < n - 1 else 6), label))
+        x += iw + gap
+    return badges, rects
+
+
+def key_bar_rects(c, items):
+    """与 key_bar 绘制同一坐标计算触摸热区：返回 [(x0, x1, label), ...]"""
+    return _key_bar_layout(c, items)[1]
 
 
 def key_bar(c, items):
-    c.rect(0, H - 40, W, 40, (15, 18, 21))
-    c.rect(0, H - 40, W, 1, LINE)
-    x = 12
-    for k, label in items:
-        tw = c.text_size(k, 12)[0]
-        w = max(18, tw + 12)
-        c.rect(x, H - 29, w, 18, (232, 234, 234))
-        c.text_center(x + w // 2, H - 26, k, 12, (16, 18, 20))
-        c.text(x + w + 6, H - 25, label, 12, DIM)
-        x += w + 6 + c.text_size(label, 12)[0] + 14
+    c.rect(0, H - KEY_BAR_H, W, KEY_BAR_H, (15, 18, 21))
+    c.rect(0, H - KEY_BAR_H, W, 1, LINE)
+    badges, _ = _key_bar_layout(c, items)
+    for x, by, bw, bh, kw, kh, k, label, lw, lh, cy in badges:
+        c.rect(x, by, bw, bh, (232, 234, 234))
+        c.text(x + (bw - kw) // 2, cy - kh // 2 - 1, k, 12, (16, 18, 20))
+        c.text(x + bw + 8, cy - lh // 2, label, 12, DIM)
 
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1856,13 +1963,19 @@ def _run_ui_loop(games, bridge):
             msg = tr("画面缩放：%s（下次启动游戏生效）", "Scale mode: %s (applies on next game launch)") % (
                 tr("最近邻（锐利）", "Nearest (Sharp)") if cfg["scale_mode"] == "nearest" else tr("线性（平滑）", "Linear (Smooth)"))
         elif row == 3:
+            cur = float(cfg.get("font_scale", 1.25))
+            idx = min(range(len(FONT_SCALE_CHOICES)), key=lambda i: abs(FONT_SCALE_CHOICES[i] - cur))
+            cfg["font_scale"] = FONT_SCALE_CHOICES[(idx + (1 if step >= 0 else -1)) % len(FONT_SCALE_CHOICES)]
+            msg = tr("游戏字体大小：%s（下次启动游戏生效；不支持该配置的引擎将忽略）",
+                     "Game font scale: %s (applies on next game launch; ignored if unsupported)") % font_scale_label(cfg["font_scale"])
+        elif row == 4:
             pct = (int(cfg["brightness"]) - 20 + step * 10) % 90 + 20
             cfg["brightness"] = pct
             msg = tr("下屏亮度已设为 %d%%（仅启动器下屏，退出自动恢复）", "Bottom brightness set to %d%% (launcher only, restored on exit)") % pct
-        elif row == 4:
+        elif row == 5:
             cfg["fps_limit"] = 30 if cfg["fps_limit"] == 60 else 60
             msg = tr("上屏帧率上限：%d FPS", "Top screen FPS limit: %d FPS") % cfg["fps_limit"]
-        elif row == 5:
+        elif row == 6:
             cfg["save_backup"] = not cfg["save_backup"]
             msg = tr("存档自动备份已%s（启动游戏前保留最近 5 份）", "Save auto-backup turned %s (keeps last 5 before launch)") % (
                 tr("开启", "ON") if cfg["save_backup"] else tr("关闭", "OFF"))
@@ -1881,13 +1994,13 @@ def _run_ui_loop(games, bridge):
             games[:] = new_games
             set_msg = tr("已重新扫描游戏目录：共找到 %d 个游戏。", "Library rescanned: found %d games.") % len(games)
             return
-        if row == 6:
+        if row == 7:
             cnt = len(_SURF_CACHE)
             _SURF_CACHE.clear()
             set_msg = tr("已清理缩略图缓存（释放 %d 张内存封面缓存；游戏封面原图保留）。",
                          "Thumbnail cache cleared (%d memory-cached covers freed; original cover files kept).") % cnt
             return
-        if row == 7:
+        if row == 8:
             try:
                 dst = make_diag_bundle(games, cfg)
                 tag = "卡2/" if dst.startswith("/run/sd2/") else "卡1内部存储 /data/"
@@ -1993,11 +2106,11 @@ def _run_ui_loop(games, bridge):
             return
         x, y = t[0], t[1]
         if screen == "langpick":
-            if y >= H - 44:
+            if y >= H - (KEY_BAR_H + 4):
                 do_action("a")
                 return
-            if 54 <= y < 54 + 2 * 68:
-                r = (y - 54) // 68
+            if 56 <= y < 56 + 2 * 70:
+                r = (y - 56) // 70
                 if r == lang_sel:
                     do_action("a")
                 else:
@@ -2006,7 +2119,7 @@ def _run_ui_loop(games, bridge):
             return
         if screen == "settings":
             rows = settings_rows(cfg, len(_SURF_CACHE))
-            if y >= H - 44:
+            if y >= H - (KEY_BAR_H + 4):
                 items = [("A", tr("确认", "Confirm")), ("B", tr("返回", "Back")), ("START", tr("保存退出", "Save & Exit"))]
                 c = Canvas()
                 rects = key_bar_rects(c, items)
@@ -2028,7 +2141,7 @@ def _run_ui_loop(games, bridge):
                     set_msg = ""
                     dirty = True
             return
-        if y >= H - 44:
+        if y >= H - (KEY_BAR_H + 4):
             items = [("A", tr("启动", "Launch")), ("Y", tr("设置", "Settings")), ("X", tr("筛选", "Filter")),
                      ("B", tr("返回", "Back")), ("START", tr("退出", "Exit"))]
             c = Canvas()

@@ -124,6 +124,11 @@ if [ -f "$APP/bin/engine_probe.py" ]; then
     VER=$(python3 "$APP/bin/engine_probe.py" --ver "$GAME_DIR" 2>/dev/null || echo 0)
 fi
 case "$VER" in 1|2|3) ;; *) VER=0 ;; esac
+# RGSS1 顶层 self=nil（mkxp-z 还原 XP 语义），MRI Ruby 3.x 的 nil 已冻结：
+# 015-rgss1-nil-self.rb 仅在 RGSS1 下把顶层 @ivar 改写成可写的全局变量。
+[ "$VER" = 1 ] && export POCKETRM_RGSS1_NIL_SELF=1
+# 让按引擎版本分流的前置补丁（如 002-viewport-dispose.rb）识别当前 RGSS 版本
+export POCKETRM_RGSS_VER=$VER
 # 未识别到明确特征时的兜底（仅针对 RGSS 目录特征）
 if [ "$VER" = 0 ]; then
     if [ -f "$GAME_DIR/Game.ini" ]; then
@@ -259,6 +264,31 @@ if [ -n "$PRELOAD_JSON" ]; then
     log "前置补丁: $(ls "$SAVE"/patches/*.rb 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' ')"
 fi
 
+# ---- 上屏原生 1024x768 分辨率适配 ----
+# 掌机 DSI 面板原生 1024x768，RGSS1 游戏脚本按 640x480 坐标布局。
+# 启用 mkxp-z 的 enableHires + framebufferScalingFactor=SCREEN_W/640（1.6）：
+# defScreenW/H 让 SDL 按面板原生分辨率建窗，引擎以真实 1024x768 帧缓冲渲染，
+# 把 640x480 逻辑坐标等比放大 1.6 倍铺满整屏，画面完整无裁切、无二次缩放失配。
+# 注意：不能只设 defScreenW/H 而关闭 enableHires，否则帧缓冲仍是 640x480，
+# 游戏内按 1024x768 布置的标题/立绘会被裁切（已真机抓帧证实）。
+# enableHires 带来的额外开销由 021-gc-tune.rb 消除每秒全量 GC 的主瓶颈抵消。
+SCREEN_W=640
+SCREEN_H=480
+PANEL_MODE=$(head -n 1 /sys/class/drm/card0-DSI-2/modes 2>/dev/null || true)
+case "$PANEL_MODE" in
+    [0-9]*x[0-9]*)
+        _sw=${PANEL_MODE%x*}; _sh=${PANEL_MODE#*x}
+        case "$_sw$_sh" in *[!0-9]*) ;; *) SCREEN_W=$_sw; SCREEN_H=$_sh ;; esac
+        ;;
+esac
+HIRES_FACTOR=1.0
+POCKETRM_SCREEN_FIT=0
+if [ "$SCREEN_W" -gt 640 ] && [ "$SCREEN_H" -gt 480 ] && [ "$VER" = 1 ]; then
+    HIRES_FACTOR=$(awk "BEGIN{printf \"%.6f\", $SCREEN_W/640.0}")
+    POCKETRM_SCREEN_FIT=1
+fi
+export POCKETRM_SCREEN_FIT POCKETRM_SCREEN_W="$SCREEN_W" POCKETRM_SCREEN_H="$SCREEN_H" POCKETRM_HIRES_FACTOR="$HIRES_FACTOR"
+
 # ---- 生成运行配置（不写进游戏目录）----
 # 快进（004-r2-fast-forward.rb）：fixedFramerate 必须设 0，否则 C++ setFrameRate 直接忽略
 # 运行时改的 Graphics.frame_rate；vsync 必须 false，否则画面交换锁在屏幕 60Hz。
@@ -267,6 +297,10 @@ cat > "$RUN/mkxp.json" <<JSON
 {
   "gameFolder": "$GAME_DIR",
   "rgssVersion": $VER,
+  "defScreenW": $SCREEN_W,
+  "defScreenH": $SCREEN_H,
+  "enableHires": true,
+  "framebufferScalingFactor": $HIRES_FACTOR,
   "dataPathOrg": "PocketRM",
   "dataPathApp": "$ID",
   "patches": [${PATCH_JSON}],
@@ -286,6 +320,7 @@ cat > "$RUN/mkxp.json" <<JSON
   "anyAltToggleFS": false,
   "allowSymlinks": true,
   "displayFPS": false,
+  "fontScale": 1.25,
   "solidFonts": ["fusion pixel 12px prop zh-hans"],
   "fontSub": ["simhei>fusion pixel 12px prop zh-hans", "simsun>fusion pixel 12px prop zh-hans", "ms gothic>fusion pixel 12px prop zh-hans", "黑体>fusion pixel 12px prop zh-hans", "宋体>fusion pixel 12px prop zh-hans", "新宋体>fusion pixel 12px prop zh-hans", "nsimsun>fusion pixel 12px prop zh-hans", "微软雅黑>fusion pixel 12px prop zh-hans", "msyh>fusion pixel 12px prop zh-hans", "microsoft yahei>fusion pixel 12px prop zh-hans", "楷体>fusion pixel 12px prop zh-hans", "kaiti>fusion pixel 12px prop zh-hans", "仿宋>fusion pixel 12px prop zh-hans", "fangsong>fusion pixel 12px prop zh-hans", "幼圆>fusion pixel 12px prop zh-hans", "youyuan>fusion pixel 12px prop zh-hans"]
 }
@@ -355,6 +390,11 @@ ours["gameFolder"] = orig_game_folder
 ours["fixedFramerate"] = 0
 ours["vsync"] = False
 ours["frameSkip"] = False
+# 上屏原生分辨率由 PocketRM 控制，游戏自带 mkxp.json 不得覆盖
+ours["defScreenW"] = int(os.environ.get("POCKETRM_SCREEN_W", "640"))
+ours["defScreenH"] = int(os.environ.get("POCKETRM_SCREEN_H", "480"))
+ours["enableHires"] = os.environ.get("POCKETRM_SCREEN_FIT") == "1"
+ours["framebufferScalingFactor"] = float(os.environ.get("POCKETRM_HIRES_FACTOR", "1.0"))
 json.dump(ours, open(run_p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
 fi
@@ -366,7 +406,7 @@ if command -v python3 >/dev/null 2>&1; then
     python3 - "$APP/settings.json" "$RUN/mkxp.json" "$SAVE" <<'PY' || log "警告: 应用 settings.json 设置失败"
 import json, os, sys, time, shutil
 sp, mp, save = sys.argv[1], sys.argv[2], sys.argv[3]
-cfg = {"scale_mode": "nearest", "brightness": 60, "fps_limit": 60, "save_backup": True}
+cfg = {"scale_mode": "nearest", "font_scale": 1.25, "brightness": 60, "fps_limit": 60, "save_backup": True}
 try:
     with open(sp, encoding="utf-8") as f:
         loaded = json.load(f)
@@ -385,6 +425,11 @@ try:
     sm = 0 if cfg.get("scale_mode", "nearest") == "nearest" else 1
     m["smoothScaling"] = sm
     m["bitmapSmoothScaling"] = sm
+    try:
+        fs = float(cfg.get("font_scale", 1.25))
+    except Exception:
+        fs = 1.25
+    m["fontScale"] = fs if 0.5 <= fs <= 3.0 else 1.25
     json.dump(m, open(mp, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 except Exception as e:
     print("apply scale_mode failed: %s" % e)
@@ -415,6 +460,41 @@ if cfg.get("save_backup", True):
 PY
 fi
 
+# ---- 让出上屏：清理抢占 DRM 的其他应用，并向 banana-ui 声明本游戏进程 ----
+# CananaFileManager 的 menu.py 设了 SDL_KMSDRM_REQUIRE_DRM_MASTER=0，即使不是 DRM master
+# 也能 set_crtc 覆盖上屏：实测进游戏后上屏变成它的二维码状态页、mkxp-z 退出时报
+# ERROR: Could not restore CRTC；若它先占屏，mkxp-z 直接报 Error creating window:
+# kmsdrm not available 秒退。只停占屏的 UI/桥接进程，不动 CananaFileManager --daemon 网页服务。
+for _p in /proc/[0-9]*; do
+    [ -r "$_p/cmdline" ] || continue
+    _cmd=$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null) || continue
+    case "$_cmd" in
+        *cananafilemanager*/menu.py*|*easyrpg-app-bridge*|*pocketrm-picker.py*)
+            _pid=${_p##*/}
+            [ "$_pid" = "$$" ] && continue
+            log "释放上屏：停止冲突进程 $_pid (${_cmd:0:120})"
+            kill -TERM "$_pid" 2>/dev/null || true
+            ;;
+    esac
+done
+sleep 0.3
+# banana-ui 通过 /run/banana/game.pid 判断有游戏在跑并让出 DRM master；
+# 从非货架入口（启动器/直接调用）进来时该文件可能为空，补写本脚本 pid，
+# 退出时若仍属本进程则删除，避免把菜单永久挡在后台。
+cleanup_game_pid() {
+    [ -f /run/banana/game.pid ] || return 0
+    [ "$(cat /run/banana/game.pid 2>/dev/null || true)" = "$$" ] && rm -f /run/banana/game.pid 2>/dev/null || true
+}
+if [ -d /run/banana ]; then
+    _cur=$(cat /run/banana/game.pid 2>/dev/null || true)
+    if [ -z "$_cur" ] || ! kill -0 "$_cur" 2>/dev/null; then
+        if printf '%s' "$$" > /run/banana/game.pid.new 2>/dev/null; then
+            mv -f /run/banana/game.pid.new /run/banana/game.pid 2>/dev/null || true
+            log "已向 banana-ui 声明游戏进程 $$（让出上屏 DRM）"
+        fi
+    fi
+fi
+
 # ---- 运行环境 ----
 # HOME 固定到存档目录：banana-ui 传下来的 HOME 可能是 / 或未设，导致
 # mkxp 把缓存写到 //.cache（只读文件系统）并反复告警
@@ -436,6 +516,8 @@ export SDL_TOUCH_MOUSE_EVENTS=0
 # 把逻辑 A/B/X/Y 对到物理 b1/b0/b3/b2（Y 给冲刺、X 给附加键，与 EasyRPG 一致）。
 # mkxp-z 内置的 gamecontrollerdb 不含 retrogame_joypad，环境变量的映射不会被覆盖。
 # 两个 GUID 都写上：本机实测值，以及 BananaOS run-gw/run-pokedaisy 用的同型号值。
+# 闲置按键的功能键补齐（SELECT=Ctrl+Shift、START=F8、F=F5）由 gen-keybindings.py
+# 生成 keybindings.mkxp<VER> 实现；R2=按住 4x 快进，F+Start=退出由热键守护处理。
 export SDL_GAMECONTROLLERCONFIG="19009b4d4b4800000111000000010000,retrogame_joypad,a:b1,b:b0,x:b3,y:b2,back:b8,guide:b10,start:b9,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,rightstick:b12,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,
 190000004b4800000111000000010000,RetroGame Joypad,a:b1,b:b0,x:b3,y:b2,back:b8,guide:b10,start:b9,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,rightstick:b12,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
 export SDL_AUDIODRIVER=alsa
@@ -476,6 +558,18 @@ cp -f "$RUN/mkxp.json" "$APP/runtime/mkxp.json" || die "无法写入运行配置
 cp -f "$RUN/mkxp.json" "$SAVE/logs/mkxp-last.json" 2>/dev/null || true
 log "配置: RGSS$VER / 前置补丁 $(ls "$SAVE"/patches/*.rb 2>/dev/null | wc -l) 个 / 已存 mkxp-last.json"
 
+# ---- 掌机功能键补齐（SELECT=Ctrl+Shift / START=F8 / F=F5）----
+# mkxp-z 从 customDataPath=$SAVE/data/PocketRM/$ID 读取 keybindings.mkxp<VER>
+# （engine/src/input/keybindings.cpp: loadBindings），覆盖引擎默认绑定。
+# 默认手柄绑定不含 Ctrl/Shift/F5..F9，因此用引擎原生二进制键位表把掌机
+# 闲置的 SELECT/START/F 映射到魔力宝贝等游戏用到的对话快进、商店快捷成交、
+# 自动存档/设置菜单与截图；原有 A/B/X/Y/L/R/十字键映射完全保留。
+if [ -f "$APP/bin/gen-keybindings.py" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$APP/bin/gen-keybindings.py" "$SAVE/data/PocketRM/$ID/keybindings.mkxp$VER" "$VER" \
+        && log "已生成掌机键位表 keybindings.mkxp$VER" \
+        || log "警告: 生成键位表失败，沿用引擎默认键位"
+fi
+
 # ---- 启动引擎（后台），并挂上 F + Start 强制退出 ----
 # 不用系统的 gw-hotkeys：它是 Game&Watch 专用版 MAME 的热键工具，
 # 单按 F 松开会发 SIGUSR1、单按 L2 会发 SIGUSR2，mkxp-z 未捕获这两个信号会直接被杀（rc=138/140）。
@@ -491,7 +585,7 @@ rm -f "$QUIT_MARK"
     exec "$BIN" >"$SESS" 2>&1
 ) &
 GPID=$!
-trap 'kill -TERM "$GPID" 2>/dev/null' TERM INT HUP
+trap 'kill -TERM "$GPID" 2>/dev/null; cleanup_game_pid' TERM INT HUP
 HOTKEY=""
 if [ -f "$APP/bin/pocketrm-hotkeys.py" ]; then
     python3 "$APP/bin/pocketrm-hotkeys.py" "$GPID" --marker "$QUIT_MARK" --ff-file "$FF_STATE" >>"$LOG" 2>&1 &
@@ -523,7 +617,7 @@ if [ -f "$QUIT_MARK" ]; then
 else
     # mkxp-z 遇到未捕获 Ruby 异常或建窗失败（OpenGL/dummy）时进程退出码仍可能是 0，
     # 不能只看 RC 就标「正常退出」：检查 session.log 里的明确致命特征并改成非零退出 + game_crash。
-    FATAL_RE='Error creating window|Error creating renderer|\((NoMethodError|RGSSError|LoadError|RuntimeError|ArgumentError|TypeError|NameError|ZeroDivisionError|SyntaxError|IndexError|IOError|NotImplementedError|SecurityError|RangeError|RegexpError|EncodingError|SystemCallError)\)|\(Errno::[A-Za-z0-9]+\)'
+    FATAL_RE='Error creating window|Error creating renderer|\((NoMethodError|RGSSError|LoadError|RuntimeError|ArgumentError|TypeError|NameError|ZeroDivisionError|SyntaxError|IndexError|IOError|NotImplementedError|SecurityError|RangeError|RegexpError|EncodingError|SystemCallError|FrozenError|NoMatchingPatternError)\)|\(Errno::[A-Za-z0-9]+\)'
     if [ -f "$SESS" ] && grep -Eq "$FATAL_RE" "$SESS" 2>/dev/null; then
         FIRST_ERR=$(grep -E -m1 "$FATAL_RE" "$SESS" 2>/dev/null | tr -d '\r\n' | cut -c1-180)
         printf '%s\n' "$FIRST_ERR" > "$SAVE/logs/last-error.txt" 2>/dev/null || true
@@ -562,4 +656,5 @@ printf '%s\t%s\trc=%s\t%ss\t%s\n' "$(date '+%F %T')" "$ID" "$RC" "$DUR" "$KIND" 
 if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ] && [ "$RC" -ne 143 ] && [ ! -s "$STATUS_FILE" ]; then
     printf 'game_crash\nrc=%s\n' "$RC" > "$STATUS_FILE" 2>/dev/null
 fi
+cleanup_game_pid
 exit "$RC"

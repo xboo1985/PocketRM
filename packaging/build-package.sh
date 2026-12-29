@@ -34,7 +34,10 @@ rm -rf "$ROOT/packaging/app/bin/__pycache__"
 cp "$ROOT/packaging/app/"*.sh "$APP_STAGE/"
 cp "$ROOT/packaging/app/"*.txt "$APP_STAGE/" 2>/dev/null || true
 find "$ROOT/packaging/app/bin" -maxdepth 1 -type f -exec cp {} "$APP_STAGE/bin/" \;
-cp "$ROOT/packaging/app/patches/"* "$APP_STAGE/patches/"
+for p in "$ROOT/packaging/app/patches/"*; do
+    case "$(basename "$p")" in *.bak*) continue ;; esac
+    cp "$p" "$APP_STAGE/patches/"
+done
 find "$ROOT/packaging/app/assets" -maxdepth 1 -type f -exec cp {} "$APP_STAGE/assets/" \;
 cp "$ROOT/LICENSE-PocketRM.md" "$APP_STAGE/assets/" 2>/dev/null || true
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP_STAGE/assets/" 2>/dev/null || true

@@ -15,10 +15,10 @@
 
 > **Unofficial.** PocketRM is an unofficial app for BananaOS. It is not made, endorsed or supported by the BananaOS developers, and is not affiliated with them. Support and bug reports go to this project's own [issue tracker](https://github.com/xboo1985/PocketRM/issues), not to the BananaOS project.
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.1"><strong>v0.3.1 · Stable</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.2"><strong>v0.3.2 · Stable</strong></a> · BananaOS 0.8.1</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.1/PocketRM-v0.3.1-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 11.4 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="#rtp-packs-optional">RTP packs</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.2/PocketRM-v0.3.2-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 11.4 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="#rtp-packs-optional">RTP packs</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
 </p>
 
 ## What this is
@@ -45,6 +45,17 @@ PocketRM runs **RPG Maker XP / VX / VX Ace** games on the Anbernic RG DS Plus. T
 - **Game compatibility and crash fixes (v0.3.1)** — extended `000-win32-stub.rb` Win32API stubs and fixed relative-path merging for per-game `mkxp.json`, fixing startup crashes in titles like Fanastasis (user32 stub) and King Exit (pure-Ruby INI read/write so default volume is not zeroed out); `002-viewport-dispose.rb` disposes leaked viewports on scene changes; launcher-to-game DRM / KMSDRM handover and return loop fixed; font registration handles singular `Font/` directories and maps common Chinese font names to a bundled fallback.
 - **Native shelf icon + idempotent install/uninstall** — `install.sh` merges `[rpgss]` into `systems.conf` byte-preservingly, maps `icons.rpgss` in the active theme json (`shelf-icon.py`) and creates RTP folders on both cards. `uninstall.sh` reverses the registration and removes the app while keeping games, saves and covers.
 - **No compiler needed at install time** — helpers are pure Python 3 + ctypes (no pip packages).
+
+## Recent changes in v0.3.2 (2026-12-30)
+
+Adaptation and stability pass driven by real-hardware testing on **RG DS Plus / BananaOS 0.8.1** (RPG Maker XP title *魔力宝贝单机版*, 477 scripts) and **King Exit**:
+
+- **Native 1024×768 top-screen rendering** — `launch-game.sh` reads the panel's native mode from KMS (`card0-DSI-2/modes`) and writes `defScreenW/H=1024×768`; for RGSS1 games on a panel larger than 640×480 it also sets `enableHires=true` and `framebufferScalingFactor=1.6` (`1024/640`). The engine renders into a real 1024×768 framebuffer and scales 640×480 logical coordinates 1.6× to fill the whole top panel — no cropping, black bars or double-scaling mismatch. Before launch it stops competing top-screen processes (`CananaFileManager menu.py`, dual-screen bridge, picker) and declares the game PID in `/run/banana/game.pid` so DRM is handed over cleanly.
+- **Full gamepad function-key table** — new `bin/gen-keybindings.py` generates mkxp-z's native `keybindings.mkxp<VER>` on each launch, keeping all default bindings and adding **SELECT → Ctrl+Shift**, **START → F8**, **F (Guide) → F5** for `Input::CTRL` / `SHIFT` / `F8` / `F5`. Physical A/B/X/Y/L/R, D-pad, L3/R3, R2 4x fast-forward and F+Start quit are unchanged; verified end-to-end evdev → SDL → RGSS on real hardware.
+- **Ruby 1.8 / RGSS1 script compatibility chain (`012`–`020`)** — nine new byte-preserving `preloadScript` patches (all manipulating `$RGSS_SCRIPTS` as ASCII-8BIT so GBK / Shift_JIS bytes stay intact): bare `else` → `ensure`, Ruby 1.8 legacy syntax and invalid UTF-8 byte sequences, AST-based top-level `@ivar` and top-level `@@cvar` rewrites (Ruby 3.1 freezes top-level `self=nil`), `Thread.critical=` shim, Windows DLL / memory-hook compatibility, missing `alias update` and `Input.update` recursion fix, and `Object#id` → `object_id` alias. Offline verification: **477/477 scripts compile**, load simulation 0–398 runs with zero exceptions up to `399:Main`.
+- **Performance — throttled GC (`021-gc-tune.rb`)** — rewrites the game's `004:RM内存自动清理脚本` (`GC_FREQ 1→30`, `GC_TRANSITION true→false`, incremental `GC.start(full_mark: false, immediate_sweep: false)`). Removes the ~100–160 ms full-GC stall every second under MRI Ruby 3.1 GVL; GC thread CPU dropped from 16% of one core to 0.
+- **Character-creation OOM fix (`022-minimap-memfix.rb`)** — replaces `295:小地图★改~~~~~#make_all_map` to render directly into the 640×640 minimap and stop at the first non-empty tile layer, removing the 3200×3200 temporary bitmap (~82 MB including the hires twin) and 30,000 double-written blits that pushed Panfrost shmem to 461 MB and triggered the kernel OOM killer. Peak shmem **461 MB → 252 MB**; stable 193–219 MB with plenty of free RAM and intact 1024×768 visuals.
+- **Launcher and viewport polish** — reduced the top-screen cover caption font size in `bin/pocketrm-picker.py`; `002-viewport-dispose.rb` is now RGSS3-only so it no longer interrupts XP sprite release chains (fixes King Exit's mid-game `disposed sprite` crash).
 
 ## Launcher screenshots
 
@@ -75,7 +86,7 @@ All screenshots below are **real renders captured from the launcher running insi
 
 On **RG DS / RG DS Plus** (BananaOS 0.8.1):
 
-1. Download the [v0.3.1 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.1/PocketRM-v0.3.1-BananaOS-aarch64.zip).
+1. Download the [v0.3.2 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.2/PocketRM-v0.3.2-BananaOS-aarch64.zip).
 2. Extract it into the **`/data/store` folder** of the first card. The ZIP root holds `apps/` and `tiles/` directly — no `store/` wrapper and no `roms/ports/` entries.
 3. After extracting by hand, running `sh /data/store/install.sh` once is recommended (sets executable bits and registers the app). Open the **PocketRM** tile to enter the dual-screen launcher (you will be asked to pick Chinese or English on first launch); individual game icons on the native **RPG Maker** shelf still launch games directly.
 4. Put your own RPG Maker XP / VX / VX Ace game **folders** (with `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`) or `.zip` packs into `roms/rpgss/` on either card. The ZIP contains no commercial games.
@@ -136,6 +147,7 @@ You can also fetch them directly from KADOKAWA: `xp_rtp104e.exe`, `vx_rtp102e.zi
 | X | Extra key (X key) |
 | L / R | Page up / down |
 | **R2 (hold)** | **4x fast-forward** (shows `▶▶ 4x` badge in top-right; release to return to 1x; `POCKETRM_FF=0` disables) |
+| SELECT / START / F | Extra in-game function keys `Ctrl+Shift` / `F8` / `F5` (native `keybindings.mkxp<VER>` generated by `bin/gen-keybindings.py`, for scripted menus, auto-save and screenshots) |
 | Volume keys | Adjust system volume and show the system volume OSD over the game |
 | D-pad | Directions |
 | **F + Start** (both held) | Force quit and return to the shelf (single press of F or L2 never quits) |
@@ -175,6 +187,7 @@ PocketRM/
 │   ├── install-package.sh        # convenience manual installer at ZIP root
 │   ├── app/
 │   │   ├── launch.sh / launch-game.sh / install.sh / uninstall.sh
+│   │   ├── bin/gen-keybindings.py    # native mkxp-z gamepad keybindings table generator
 │   │   ├── bin/merge-systems.py  # [rpgss] section merge / remove
 │   │   ├── bin/auto-cover.py     # title-image cover extraction + gameplay snap composer
 │   │   ├── bin/pocketrm-picker.py    # dual-screen launcher (ZH/EN, settings page)
