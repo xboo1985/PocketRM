@@ -35,21 +35,29 @@ if defined?($RGSS_SCRIPTS) && $RGSS_SCRIPTS.is_a?(Array) && RUBY_VERSION >= "3.0
       text = raw.force_encoding(Encoding::ASCII_8BIT)
       changed = 0
 
-      text = text.gsub(INDENTED_END) do |m|
-        changed += 1
-        m.lstrip
+      if text.include?("=end".b)
+        text = text.gsub(INDENTED_END) do |m|
+          changed += 1
+          m.lstrip
+        end
       end
-      text = text.gsub(BACKSLASH_CRLF) do
-        changed += 1
-        ""
+      if text.include?("\\\r\n".b)
+        text = text.gsub(BACKSLASH_CRLF) do
+          changed += 1
+          ""
+        end
       end
-      text = text.gsub(CALL_SPACE) do
-        changed += 1
-        "#{$1}("
+      if text.include?(" (".b)
+        text = text.gsub(CALL_SPACE) do
+          changed += 1
+          "#{$1}("
+        end
       end
-      text = text.gsub(WHEN_COLON) do
-        changed += 1
-        "#{$1}#{$2}"
+      if text.include?("when".b)
+        text = text.gsub(WHEN_COLON) do
+          changed += 1
+          "#{$1}#{$2}"
+        end
       end
       [text.force_encoding(orig_encoding), changed]
     end

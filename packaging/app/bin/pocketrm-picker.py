@@ -19,12 +19,15 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
+import urllib.request
 import zipfile
 import zlib
 
@@ -909,6 +912,152 @@ def rtp_state(rgss):
     return False, ""
 
 
+# ---------------- 在线安装 RTP ----------------
+# 官方三套 RTP 不随主包分发（合计约 250 MB）。设置页第 8 行进入安装页，从 GitHub Release
+# 在线下载（直连失败自动尝试加速镜像）→ SHA256 校验 → 解压到卡内 roms/rpgss/_rtp/<ENG>/，
+# 与 launch-game.sh 的「卡上放 zip 自动展开」共用同一目录与校验口径（Graphics 非空）。
+RTP_RELEASE_URL = "https://github.com/xboo1985/PocketRM/releases/download/v0.2.11"
+RTP_MIRRORS = ("", "https://ghfast.top/", "https://gh-proxy.com/")  # 依次尝试：直连 → 加速镜像
+RTP_PACKS = (
+    ("XP", "RPG Maker XP · RGSS1", "20.3 MB",
+     "e4eea94372a2b026cea27f3ae76ea3ae82d7a408e43f5148badb2352311e2fc0"),
+    ("VX", "RPG Maker VX · RGSS2", "39.0 MB",
+     "8ab7ddea5ca0a53d60e83710e25a0a2aee168c780d6b326527dbab8bd9748883"),
+    ("VXAce", "RPG Maker VX Ace · RGSS3", "193.2 MB",
+     "ff382954c244388bfcf604708688b5b1a103ee0ccd287356bf3376cabc22b4f6"),
+)
+RTP_JOB = {"state": "idle", "eng": "", "got": 0, "total": 0, "pct": 0, "msg": "", "refresh": False}
+RTP_ROW_Y0, RTP_ROW_STEP, RTP_ROW_H = 74, 74, 64
+
+
+def rtp_dir_ok(eng):
+    """ENG（XP/VX/VXAce）素材是否已就位：Graphics 目录存在且非空。"""
+    for root in ("/run/sd2/roms/rpgss/_rtp", "/data/roms/rpgss/_rtp"):
+        gdir = os.path.join(root, eng, "Graphics")
+        if os.path.isdir(gdir):
+            try:
+                if os.listdir(gdir):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def rtp_install_root():
+    """安装目标卡：优先卡2（外置 SD，容量大），不可用则退回卡1 内部存储。"""
+    for root in ("/run/sd2", "/data"):
+        if os.path.isdir(root) and os.access(root, os.W_OK):
+            return root
+    return "/data"
+
+
+_RTP_VAL_CACHE = {"t": 0.0, "s": ""}
+
+
+def rtp_settings_value():
+    """设置页「在线安装 RTP」行的值：已安装套数（2 秒缓存，避免每帧 listdir）。"""
+    now = time.monotonic()
+    if now - _RTP_VAL_CACHE["t"] > 2.0:
+        ok = [e for e, _lbl, _sz, _sha in RTP_PACKS if rtp_dir_ok(e)]
+        n = len(ok)
+        _RTP_VAL_CACHE["t"] = now
+        _RTP_VAL_CACHE["s"] = (tr("已装 %d/3：%s", "%d/3 installed: %s") % (n, " ".join(ok))) if ok \
+            else tr("未安装任何一套", "None installed")
+    return _RTP_VAL_CACHE["s"]
+
+
+def _rtp_worker(eng, urlname, sha):
+    root = os.path.join(rtp_install_root(), "roms", "rpgss", "_rtp")
+    part = os.path.join(root, ".dl-%s.part" % eng)
+    url = "%s/%s" % (RTP_RELEASE_URL, urlname)
+    try:
+        os.makedirs(root, exist_ok=True)
+        # 卡内剩余空间粗校验：解包后约为压缩包 2~3 倍，按 4 倍留余量
+        mb = {"XP": 21, "VX": 40, "VXAce": 195}[eng]
+        free = shutil.disk_usage(root).free / (1024 * 1024)
+        if free < mb * 4:
+            raise RuntimeError(tr("卡内空间不足（剩 %.0f MB，需约 %d MB）",
+                                  "Not enough free space (%.0f MB left, need ~%d MB)") % (free, mb * 4))
+        data = hashlib.sha256()
+        got = 0
+        last_err = None
+        for mirror in RTP_MIRRORS:
+            try:
+                req = urllib.request.Request(mirror + url, headers={"User-Agent": "PocketRM-picker"})
+                with urllib.request.urlopen(req, timeout=30) as resp, open(part, "wb") as fh:
+                    RTP_JOB["total"] = int(resp.headers.get("Content-Length") or 0)
+                    while True:
+                        chunk = resp.read(262144)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        data.update(chunk)
+                        got += len(chunk)
+                        RTP_JOB["got"] = got
+                        RTP_JOB["pct"] = (got * 100 // RTP_JOB["total"]) if RTP_JOB["total"] else 0
+                last_err = None
+                break
+            except Exception as ex:
+                last_err = ex
+                got = 0
+                RTP_JOB["got"] = 0
+                RTP_JOB["pct"] = 0
+                try:
+                    os.unlink(part)
+                except OSError:
+                    pass
+        if last_err:
+            raise RuntimeError(tr("下载失败（直连与镜像均已尝试）：%s",
+                                  "Download failed (direct + mirrors tried): %s") % last_err)
+        if data.hexdigest() != sha:
+            raise RuntimeError(tr("SHA256 校验不符，安装包可能损坏，已删除",
+                                  "SHA256 mismatch; package corrupted and removed"))
+        # 解包（zip 顶层即 <ENG>/Audio|Graphics|Fonts）；拒绝可疑路径（zip slip），先入临时目录再替换
+        tmpd = os.path.join(root, ".in-%s" % eng)
+        shutil.rmtree(tmpd, ignore_errors=True)
+        with zipfile.ZipFile(part) as zf:
+            for m in zf.namelist():
+                if m.startswith("/") or ".." in m.split("/"):
+                    raise RuntimeError(tr("压缩包内含异常路径，已拒绝安装",
+                                          "Unsafe path in zip; install refused"))
+            zf.extractall(tmpd)
+        src = os.path.join(tmpd, eng)
+        gdir = os.path.join(src, "Graphics")
+        if not (os.path.isdir(gdir) and os.listdir(gdir)):
+            raise RuntimeError(tr("压缩包内缺少 Graphics 素材，内容异常",
+                                  "Graphics set missing in zip; bad package"))
+        dst = os.path.join(root, eng)
+        if os.path.isdir(dst):
+            shutil.rmtree(dst, ignore_errors=True)
+        os.rename(src, dst)
+        shutil.rmtree(tmpd, ignore_errors=True)
+        os.unlink(part)
+        RTP_JOB["state"] = "done"
+        RTP_JOB["pct"] = 100
+        RTP_JOB["msg"] = tr("%s RTP 已安装到 %s（下次启动游戏即生效）",
+                            "%s RTP installed to %s (effective on next launch)") % (eng, root)
+    except Exception as ex:
+        RTP_JOB["state"] = "error"
+        RTP_JOB["msg"] = str(ex)
+        try:
+            os.unlink(part)
+        except Exception:
+            pass
+    finally:
+        RTP_JOB["refresh"] = True
+
+
+def rtp_start_install(idx):
+    """后台线程下载安装第 idx 套 RTP；同一时间只允许一个任务。"""
+    if RTP_JOB["state"] == "running":
+        return False
+    eng, _lbl, _sz, sha = RTP_PACKS[idx]
+    RTP_JOB.update(state="running", eng=eng, got=0, total=0, pct=0, msg="", refresh=False)
+    threading.Thread(target=_rtp_worker, args=(eng, "PocketRM-RTP-%s.zip" % eng, sha),
+                     daemon=True).start()
+    return True
+
+
 def _shallow_names(path, top_names):
     """收集目录游戏顶层文件名 + Data/www/js 下的文件名（小写，供引擎识别；避免遍历上千张素材）。"""
     out = list(top_names)
@@ -1355,7 +1504,8 @@ def bottom_screen(games, sel=0, screen="info", notice=""):
     rg = g.get("rgss")
     if rg in (1, 2, 3):
         eng = {1: "XP", 2: "VX", 3: "VX Ace"}[rg]
-        rtp_txt = tr("%s 已就位", "%s RTP ready") % eng if g["rtp"] else tr("缺少 %s 资源", "Missing %s RTP") % eng
+        rtp_txt = tr("%s 已就位", "%s RTP ready") % eng if g["rtp"] \
+            else tr("缺少 %s 资源 · 设置内在线安装", "Missing %s RTP · install in Settings") % eng
     else:
         rtp_txt = tr("非RGSS/无需RTP", "Non-RGSS (no RTP)") if g.get("engine_key") in ("MV", "MZ") else tr("未识别", "Unknown")
     rows = [(tr("存档", "Saves"), tr("%d 个 · %s", "%d · %s") % (g["saves"], last) if g["saves"] else tr("无存档", "No saves")),
@@ -1364,7 +1514,10 @@ def bottom_screen(games, sel=0, screen="info", notice=""):
     for i, (k, v) in enumerate(rows):
         x = 12 + (i % 2) * 312
         c.text(x, y, k, 12, FAINT)
-        c.text(x + 74, y, c.ellipsis(v, 232, 12), 12, TXT)
+        col = TXT
+        if k == "RTP" and rg in (1, 2, 3):
+            col = GRN if g["rtp"] else ORG  # 缺 RTP 用警示橙，引导去设置内在线安装
+        c.text(x + 74, y, c.ellipsis(v, 232, 12), 12, col)
 
     # 体检行（2x2 网格，给 2 倍字留出高度）
     evid = g.get("engine_evidence") or tr("未找到明确特征", "No clear signature found")
@@ -1451,8 +1604,8 @@ def save_settings(cfg):
         return False
 
 
-# 设置页布局常量（9 行：首行语言切换，第 4 行字体大小），绘制与触摸热区共用
-SET_Y0, SET_ROW_H, SET_ROW_STEP = 44, 32, 35
+# 设置页布局常量（10 行：首行语言切换，第 4 行字体大小，第 9 行在线安装 RTP），绘制与触摸热区共用
+SET_Y0, SET_ROW_H, SET_ROW_STEP = 44, 32, 34
 FONT_SCALE_CHOICES = (1.0, 1.25, 1.33, 1.5)
 SET_ADJUSTABLE_ROWS = (0, 2, 3, 4, 5, 6)  # 支持左右调整或按 A 切换的行
 
@@ -1468,6 +1621,7 @@ def settings_rows(cfg, thumb_count=0):
         (tr("上屏帧率上限", "Top FPS Limit"), "%d FPS" % cfg["fps_limit"], tr("A 切换", "A: Toggle")),
         (tr("存档自动备份", "Save Backup"), tr("开 · 启动前", "On · Pre-launch") if cfg["save_backup"] else tr("关", "Off"), tr("A 切换", "A: Toggle")),
         (tr("清理缩略图缓存", "Clear Thumb Cache"), tr("内存中 %d 张封面", "%d covers cached") % thumb_count, tr("A 执行", "A: Run")),
+        (tr("在线安装 RTP", "Online RTP Install"), rtp_settings_value(), tr("A 进入", "A: Open")),
         (tr("生成诊断包", "Diagnostics Zip"), tr("日志 + 配置 + 体检", "Logs + config + info"), tr("A 执行", "A: Run")),
     ]
 
@@ -1538,13 +1692,69 @@ def settings_screen(games=None, sel=0, set_sel=0, cfg=None, msg="", thumb_count=
             c.text_right(W - 20, y + 4, hint, 12, DIM)
         y += SET_ROW_STEP
     if msg:
-        c.rect(12, 362, W - 24, 58, (20, 30, 22))
-        c.frame(12, 362, W - 24, 58, GRN, 1)
-        yy = 365
+        c.rect(12, 386, W - 24, 38, (20, 30, 22))
+        c.frame(12, 386, W - 24, 38, GRN, 1)
+        yy = 389
         for ln in c.wrap(msg, W - 44, 12)[:2]:
             c.text(22, yy, ln, 12, GRN)
-            yy += 26
+            yy += 15
     key_bar(c, [("A", tr("确认", "Confirm")), ("B", tr("返回", "Back")), ("START", tr("保存退出", "Save & Exit"))])
+    return c
+
+
+def rtp_screen(rtp_sel=0):
+    """在线安装 RTP 子页（下屏）：三套官方包状态 + 下载进度 + 结果消息。"""
+    c = Canvas()
+    c.checker(0, 0, W, H)
+    c.rect(0, 0, W, 42, (15, 18, 21))
+    c.rect(0, 41, W, 1, LINE)
+    c.text(12, 9, tr("在线安装 RTP", "Online RTP Install"), 12, ACC)
+    c.text_right(W - 12, 9, tr("官方素材包 · GitHub Release", "Official packs · GitHub Release"), 12, DIM)
+    c.text(12, 48, tr("缺少 RTP 的游戏会报 ENOENT；安装后无需重启启动器，下次启动游戏即生效。",
+                      "Games missing RTP fail with ENOENT; packs apply on next game launch."), 12, FAINT)
+    job = RTP_JOB
+    y = RTP_ROW_Y0
+    for i, (eng, lbl, size, _sha) in enumerate(RTP_PACKS):
+        sel = (i == rtp_sel)
+        c.rect(10, y, W - 20, RTP_ROW_H, (38, 32, 16) if sel else PANEL)
+        c.frame(10, y, W - 20, RTP_ROW_H, ACC if sel else LINE, 1)
+        c.text(20, y + 5, c.ellipsis("%s · %s" % (eng, lbl), 440, 12), 12, ACC if sel else TXT)
+        c.text_right(W - 20, y + 5, size, 12, DIM)
+        if job["state"] == "running" and job["eng"] == eng:
+            st = tr("下载中 %d%%（按 B 返回后后台继续）", "Downloading %d%% (B to leave; continues in background)") % job["pct"]
+            col = ACC
+        elif job["state"] == "error" and job["eng"] == eng:
+            st = job["msg"]
+            col = RED
+        elif rtp_dir_ok(eng):
+            st = tr("已就位 · 按 A 重新下载覆盖", "Installed · press A to re-download")
+            col = GRN
+        else:
+            st = tr("未安装 · 按 A 下载并自动解压", "Not installed · press A to download & unpack")
+            col = ORG
+        c.text(20, y + 27, c.ellipsis(st, W - 44, 12), 12, col)
+        y += RTP_ROW_STEP
+    # 底部状态/进度面板
+    c.rect(12, 298, W - 24, 64, PANEL)
+    c.frame(12, 298, W - 24, 64, LINE, 1)
+    if job["state"] == "running":
+        c.text(22, 304, tr("正在下载 %s …", "Downloading %s …") % job["eng"], 12, ACC)
+        got_mb = job["got"] / (1024 * 1024)
+        tot_mb = job["total"] / (1024 * 1024)
+        c.text_right(W - 22, 304, "%.1f / %.1f MB" % (got_mb, tot_mb) if tot_mb else "%.1f MB" % got_mb, 12, DIM)
+        c.rect(22, 334, W - 44, 12, (30, 34, 38))
+        c.rect(22, 334, max(2, (W - 44) * job["pct"] // 100), 12, ACC)
+    elif job["msg"]:
+        col = GRN if job["state"] == "done" else RED
+        yy = 304
+        for ln in c.wrap(job["msg"], W - 44, 12)[:2]:
+            c.text(22, yy, ln, 12, col)
+            yy += 26
+    else:
+        c.text(22, 304, tr("安装目标：%s", "Install target: %s") % rtp_install_root(), 12, DIM)
+        c.text(22, 328, tr("需联网；下载后自动校验 SHA256 并解压，失败自动换加速镜像。",
+                           "Network required; SHA256 verified, unpacked automatically; mirrors tried on failure."), 12, DIM)
+    key_bar(c, [("A", tr("安装 / 重装", "Install")), ("B", tr("返回", "Back")), ("START", tr("保存退出", "Save & Exit"))])
     return c
 
 
@@ -1859,6 +2069,7 @@ def _run_ui_loop(games, bridge):
     lang_sel = 1 if cfg["language"] == "en" else 0
     set_sel = 0
     set_msg = ""
+    rtp_sel = 0
     dirty = True
     prev = [0] * 18
     axis_latch = 0
@@ -1894,6 +2105,8 @@ def _run_ui_loop(games, bridge):
             apply_dim(top, 100)
             if screen == "settings":
                 bottom = settings_screen(games, cur_sel, set_sel, cfg, set_msg, len(_SURF_CACHE))
+            elif screen == "rtp":
+                bottom = rtp_screen(rtp_sel)
             else:
                 bottom = bottom_screen(v, cur_sel, notice=cur_notice)
         apply_dim(bottom, cfg.get("brightness", 100))
@@ -1946,7 +2159,16 @@ def _run_ui_loop(games, bridge):
             raise SystemExit(4)
         # 游戏退出后立即刷新当前游戏的存档统计与可能刚抓到的封面
         refresh_game_fields(g)
-        notice = LAST_LAUNCH_NOTICE
+        if LAST_LAUNCH_NOTICE:
+            notice = LAST_LAUNCH_NOTICE
+        else:
+            rg = g.get("rgss")
+            if rg in (1, 2, 3) and not g.get("rtp"):
+                eng = {1: "XP", 2: "VX", 3: "VX Ace"}[rg]
+                notice = tr("该游戏缺少 %s RTP 素材，画面/音效可能缺失；可在 设置→在线安装 RTP 补齐。",
+                            "This game lacks %s RTP; assets may be missing. Install via Settings → Online RTP.") % eng
+            else:
+                notice = ""
         notice_until = time.monotonic() + (8.0 if notice else 0.0)
         sync_pad()
         dirty = True
@@ -2000,7 +2222,7 @@ def _run_ui_loop(games, bridge):
             set_msg = tr("已清理缩略图缓存（释放 %d 张内存封面缓存；游戏封面原图保留）。",
                          "Thumbnail cache cleared (%d memory-cached covers freed; original cover files kept).") % cnt
             return
-        if row == 8:
+        if row == 9:
             try:
                 dst = make_diag_bundle(games, cfg)
                 tag = "卡2/" if dst.startswith("/run/sd2/") else "卡1内部存储 /data/"
@@ -2013,7 +2235,7 @@ def _run_ui_loop(games, bridge):
         set_msg = tr("该项为固定说明，无需修改。", "This item is informational only.")
 
     def do_action(act):
-        nonlocal screen, filt, sel, page, dirty, b_first, set_sel, set_msg, lang_sel
+        nonlocal screen, filt, sel, page, dirty, b_first, set_sel, set_msg, lang_sel, rtp_sel
         if screen == "langpick":
             if act in ("up", "left"):
                 lang_sel = (lang_sel - 1) % 2
@@ -2031,6 +2253,30 @@ def _run_ui_loop(games, bridge):
                 b_first = None
                 dirty = True
             # F/B/Y/X 等在首次语言选择页一律不退出、不跳转，防止未选语言黑屏
+            return
+        if screen == "rtp":
+            if act == "start":
+                save_settings(cfg)
+                bridge.stop()
+                raise SystemExit(rc)
+            if act == "b":
+                screen = "settings"
+                dirty = True
+                return
+            n_packs = len(RTP_PACKS)
+            if act in ("up", "left"):
+                rtp_sel = (rtp_sel - 1) % n_packs
+                dirty = True
+                return
+            if act in ("down", "right"):
+                rtp_sel = (rtp_sel + 1) % n_packs
+                dirty = True
+                return
+            if act == "a":
+                if RTP_JOB["state"] != "running":
+                    rtp_start_install(rtp_sel)
+                dirty = True
+                return
             return
         if screen == "settings":
             if act == "start":
@@ -2062,7 +2308,12 @@ def _run_ui_loop(games, bridge):
                 dirty = True
                 return
             if act == "a":
-                run_setting(set_sel)
+                if set_sel == 8:  # 在线安装 RTP 子页
+                    screen = "rtp"
+                    rtp_sel = 0
+                    set_msg = ""
+                else:
+                    run_setting(set_sel)
                 dirty = True
                 return
             return
@@ -2100,7 +2351,7 @@ def _run_ui_loop(games, bridge):
 
     def on_touch():
         """RG DS 只有下屏有触摸：只响应下屏坐标，不再点任意处直接启动游戏。"""
-        nonlocal dirty, set_sel, set_msg, lang_sel
+        nonlocal dirty, set_sel, set_msg, lang_sel, rtp_sel
         t = bridge.touch()
         if not t or t[2] != 1:
             return
@@ -2139,6 +2390,27 @@ def _run_ui_loop(games, bridge):
                 else:
                     set_sel = r
                     set_msg = ""
+                    dirty = True
+            return
+        if screen == "rtp":
+            if y >= H - (KEY_BAR_H + 4):
+                items = [("A", tr("安装", "Install")), ("B", tr("返回", "Back")), ("START", tr("保存退出", "Save & Exit"))]
+                c = Canvas()
+                rects = key_bar_rects(c, items)
+                _sdl.SDL_FreeSurface(c.s)
+                kmap = {"A": "a", "B": "b", "START": "start"}
+                for idx, (x0, x1, _lb) in enumerate(rects):
+                    if x0 <= x <= x1:
+                        do_action(kmap.get(items[idx][0], "b"))
+                        return
+                do_action("b")
+                return
+            if RTP_ROW_Y0 <= y < RTP_ROW_Y0 + len(RTP_PACKS) * RTP_ROW_STEP:
+                r = min(len(RTP_PACKS) - 1, (y - RTP_ROW_Y0) // RTP_ROW_STEP)
+                if r == rtp_sel:
+                    do_action("a")
+                else:
+                    rtp_sel = r
                     dirty = True
             return
         if y >= H - (KEY_BAR_H + 4):
@@ -2203,6 +2475,16 @@ def _run_ui_loop(games, bridge):
             if notice and time.monotonic() >= notice_until:
                 notice = ""
                 dirty = True
+            if RTP_JOB["state"] == "running":
+                dirty = True  # 下载进度持续刷新
+            elif RTP_JOB.pop("refresh", False):
+                # RTP 安装完成/失败：复核所有游戏的 RTP 状态并刷新界面
+                for gg in games:
+                    rg = gg.get("rgss")
+                    if rg in (1, 2, 3):
+                        ok, d = rtp_state(rg)
+                        gg["rtp"], gg["rtp_dir"] = ok, d
+                dirty = True
             if dirty:
                 draw()
             # dummy 视频驱动没有窗口，初始化后会立刻塞一个 SDL_QUIT；这里忽略 SDL_QUIT，
@@ -2225,7 +2507,7 @@ def _run_ui_loop(games, bridge):
                         if i == 10:
                             # F 键在启动器内不退出（防误触；系统级热键交给 F 组合或 START）
                             continue
-                        if screen in ("settings", "langpick"):
+                        if screen in ("settings", "langpick", "rtp"):
                             if i == BTN_START:
                                 do_action("start")
                             elif i == BTN_A:
@@ -2267,7 +2549,7 @@ def _run_ui_loop(games, bridge):
                 if b_first is not None and time.monotonic() - b_first > 0.6:
                     b_first = None
                 v1 = _sdl.SDL_JoystickGetAxis(joy, 1)
-                if screen in ("settings", "langpick"):
+                if screen in ("settings", "langpick", "rtp"):
                     if v1 < -12000 and axis_latch >= 0:
                         do_action("up")
                         axis_latch = -1
@@ -2311,7 +2593,7 @@ def main():
     ap.add_argument("--dump-index", action="store_true")
     ap.add_argument("--sel", type=int, default=0)
     ap.add_argument("--page", type=int, default=1)
-    ap.add_argument("--screen", default="info", choices=["info", "settings", "langpick"])
+    ap.add_argument("--screen", default="info", choices=["info", "settings", "langpick", "rtp"])
     ap.add_argument("--lang", default=None, choices=["zh", "en"], help="override UI language for --render-png")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
@@ -2355,7 +2637,12 @@ def main():
             t, b = langpick_screens(0), langpick_bottom_screen(0)
         else:
             t = top_screen(games, a.sel, a.page)
-            b = settings_screen(games, a.sel, 0, load_settings(), "", 0) if a.screen == "settings" else bottom_screen(games, a.sel, a.screen)
+            if a.screen == "settings":
+                b = settings_screen(games, a.sel, 0, load_settings(), "", 0)
+            elif a.screen == "rtp":
+                b = rtp_screen(a.sel)
+            else:
+                b = bottom_screen(games, a.sel, a.screen)
         t.save_png(os.path.join(a.render_png, "top.png"))
         b.save_png(os.path.join(a.render_png, "bottom.png"))
         print("render ->", a.render_png)

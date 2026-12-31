@@ -2,6 +2,28 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.3] - 2026-12-30
+
+### RTP 在线安装：缺 RTP 的游戏可在启动器内一键补齐素材（2026-12-31）
+
+- **设置页新增「在线安装 RTP」**：设置第 9 项进入安装子页，列出 XP / VX / VXAce 三套官方素材包（GitHub Release v0.2.11，20~193 MB）与各自安装状态；按 A 后台线程下载（直连 GitHub 失败自动尝试 ghfast.top / gh-proxy.com 加速镜像）→ SHA256 校验 → 防 zip-slip 检查 → 解压到卡内 `roms/rpgss/_rtp/<ENG>/`（优先卡 2 外置 SD，含剩余空间预检），完成后自动复核所有游戏的 RTP 状态并刷新界面；下载进度条实时显示，可按 B 返回、任务后台继续。
+- **缺 RTP 提示闭环**：游戏信息页 RTP 行缺素材时橙字显示「缺少 X 资源 · 设置内在线安装」；游戏退出后若未弹崩溃提示则显示「该游戏缺少 X RTP 素材…可在 设置→在线安装 RTP 补齐」8 秒；`launch-game.sh` 退出归因时对「RTP 缺失 + Errno::ENOENT」崩溃在 `reason=` 前附加可执行的安装指引。
+
+### 摇杆虚拟鼠标：修复《魔力宝贝》鼠标无法使用
+
+- **`025-virtual-mouse.rb` + 热键守护扩展**：《魔力宝贝》390/403/406/410 的 66RPG「完整鼠标系统」完全通过 `user32` 的 `GetCursorPos` / `ScreenToClient` / `GetKeyState` / `ShowCursor` 读取光标与按键，原有 `000-win32-stub.rb` 在 Linux 上只能返回 0，导致游戏内鼠标精灵固定在 `(0,0)` 且左右键永不触发。`bin/pocketrm-hotkeys.py` 在同一进程内读取 RG DS Plus 唯一物理摇杆 `ABS_X`/`ABS_Y`（±1800；忽略随左摇杆漂移的未焊接 `ABS_RX`/`ABS_RY` 空 ADC 通道），经死区 220 与 1.4 次幂曲线按约 60Hz 积分出 640×480 逻辑光标，连同摇杆按下（L3/R3 任一）与 L2 状态原子写入 `$POCKETRM_VMOUSE_STATE`；`025-virtual-mouse.rb` 通过 `Win32API.singleton_class.prepend` 优先接管鼠标函数：`GetCursorPos` 写入 `pack('ll')` 缓冲并返回 1、`ScreenToClient` 返回 1、`GetKeyState(0x01/0x02)` 按下返回 `-128`（满足 `left_down[7] == 1`）、`GetAsyncKeyState` 返回 `-32767`（满足全键盘脚本 `& 0x01 == 1`）。
+- **按键映射**：摇杆移动光标、**按下摇杆（L3 `0x13d` / R3 `0x13e` 任一，RG DS Plus 单摇杆只报其一）= 鼠标左键**、**L2 = 鼠标右键**、**SELECT + L = 开关虚拟鼠标**（默认开启，关闭后摇杆恢复方向键）。不额外起进程、不 `EVIOCGRAB`、不依赖 `/dev/uinput`，对不使用鼠标 Win32API 的游戏零影响。
+- **启动器对接**：`launch-game.sh` 导出 `POCKETRM_VMOUSE_STATE` 并把 `--vmouse-state` 传给热键守护，退出时清理状态文件，避免下一次启动读到旧光标。状态文件按启动器 PID 命名（`/tmp/pocketrm-vmouse.$$.state`），避免货架与手工启动并发时后一个实例退出误删前一个实例的光标状态。
+- 同时纳入 v0.3.2 发布后完成的 `023-ruby18-object-type.rb`、`024-ruby18-text-width.rb` 与 Ruby 1.8→3.1 补丁链优化（详见下方 v0.3.2 条目中的对应说明）。
+
+### P0/P1 稳定性观测与内存画像（2026-12-31）
+
+- **退出码精确归因**：`launch-game.sh` 不再把 `137` 一律当作「菜单关闭」——结合 `dmesg` 中 `Killed process <GPID>` 精确区分内核 OOM 与菜单收尾；`139` 标为 SIGSEGV 原生崩溃、`138/140` 标为外部误发 USR1/USR2，所有异常退出均写 `game_crash` 状态并附 `dmesg-oom.txt` 与 `last-line.txt` 最后异常位置。
+- **运行期内存采样**：新增 `bin/pocketrm-memwatch.py`，每 5 秒记录 `VmRSS/VmHWM/Shmem/SUnreclaim/Unevictable/MemAvailable` 到 `logs/mem.csv` 并留存 `maps.txt`；退出时打印 `VmRSS/Shmem` 峰值与最小可用内存。
+- **脚本行号打点**：`026-crash-tracepoint.rb` 用 `TracePoint(:raise)` 记录异常脚本路径/行号（限频 40 条），并自检 `Win32API` 多层 prepend 祖先链顺序。
+- **大位图画像（可选）**：`027-bitmap-profile.rb` 在 `POCKETRM_MEM_PROFILE=1` 时统计超过 640×480 的 `Bitmap.new` 分配栈与 Top 10，辅助按 022 模式逐一定位 Panfrost shmem 热点；默认关闭、零开销。
+- **回归工具**：新增 `packaging/tools/soak-test.sh`（无人值守多局压测）与 `packaging/tools/qemu-test.py`（同步并运行 QEMU 477 编译、加载仿真、guest 语法/采样器/归因校验与可选压测）。安装包共 26 个有效前置补丁。
+
 ## [0.3.2] - 2026-12-30
 
 ### RG DS Plus 真机适配定版：1024×768、功能键、RGSS1 兼容与性能/内存修复
@@ -12,7 +34,8 @@
 - **性能修复（021-gc-tune.rb）**：改写游戏自带 `004:RM内存自动清理脚本`，每秒全量 GC 改为 30 秒增量 GC，消除 MRI Ruby 3.1 GVL 下周期性顿挫；GC 线程 CPU 16% 单核 → 0，会话日志 1415 行 → 152~464 行。
 - **创建角色 OOM 闪退修复（022-minimap-memfix.rb）**：替换 `295:小地图★改~~~~~#make_all_map`，直接画到 640×640 目标并跳过被覆盖图块层，去掉 3200×3200 临时位图（约 82MB）与 3 万次双写 blt；真机峰值 shmem 461MB（触发内核 OOM killer）→ 252MB，稳定 193~219MB。
 - **启动器与视口细节**：缩小上屏封面下文字号；`002-viewport-dispose.rb` 改为仅 RGSS3 生效，修复《King Exit》中途 `disposed sprite` 闪退且不打断 XP 释放链。
-- 打包脚本 `packaging/build-package.sh` 过滤 `*.bak*` 备份文件，安装包仅包含 21 个有效前置补丁。
+- **Ruby 1.8→3.1 全面兼容审计与补丁链优化（023–024）**：新增 `023-ruby18-object-type.rb` 恢复 `Object#type`→`class`，修复实机行走约 16 分钟后 `272:人物跟随:370` 的 `nil.type` NoMethodError 闪退；新增 `024-ruby18-text-width.rb` 修复 136 脚本 40 处中文文本 `text.size*6` 宽度减半。477 脚本静态审计（语法/API/语义/编码）确认其余兼容点已由 012–022 + 023 完整覆盖；015/016 两次全量 AST 解析合并为单次并加字节预筛、013 加预筛，补丁链启动 971.5ms→601.9ms（-38%），改写结果完全等价。
+- 打包脚本 `packaging/build-package.sh` 过滤 `*.bak*` 备份文件，安装包仅包含 23 个有效前置补丁。
 
 ## [0.3.1] - 2026-12-28
 

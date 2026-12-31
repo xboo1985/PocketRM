@@ -11,8 +11,14 @@
 # top-level singleton class). Normal class variables inside class/module are
 # untouched. Rewrites them to $pocketrm_cvar_<name> on ASCII-8BIT bytes so
 # GBK/Shift_JIS bytes stay byte-for-byte identical.
+#
+# Optimization: 015 performs this AST pass together with its own nil-self pass
+# and sets $POCKETRM_AST_CVAR_DONE; when present this standalone pass is a
+# no-op. If 015 is disabled, this file still works independently with a byte
+# pre-filter (only 12/477 scripts contain both `@@` and `class`).
 
-if defined?($RGSS_SCRIPTS) && $RGSS_SCRIPTS.is_a?(Array) &&
+if !defined?($POCKETRM_AST_CVAR_DONE) &&
+   defined?($RGSS_SCRIPTS) && $RGSS_SCRIPTS.is_a?(Array) &&
    defined?(RubyVM::AbstractSyntaxTree) &&
    RubyVM::AbstractSyntaxTree.respond_to?(:parse)
   begin
@@ -50,6 +56,8 @@ if defined?($RGSS_SCRIPTS) && $RGSS_SCRIPTS.is_a?(Array) &&
         raw = source.to_s.dup
         orig_encoding = raw.encoding
         bytes = raw.dup.force_encoding(Encoding::ASCII_8BIT)
+        return [source, 0] unless bytes.include?("@@".b) && bytes.include?("class".b)
+
         old_verbose = $VERBOSE
         begin
           $VERBOSE = nil

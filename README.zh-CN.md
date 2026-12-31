@@ -52,15 +52,22 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 - **系统货架图标 + 幂等安装/卸载** —— `install.sh` 逐字节保留地把 `[rpgss]` 合并进 `systems.conf`，用 `shelf-icon.py` 把 `icons.rpgss` 写入当前主题 json，并在两卡创建 RTP 目录。`uninstall.sh` 反向还原注册并移除应用，游戏、存档与封面全部保留。
 - **安装无需编译器** —— 辅助脚本全部是纯 Python 3 + ctypes，无 pip 依赖。
 
+## v0.3.3 最近修改（2026-12-30 / 2026-12-31）
+
+- **启动器内在线安装 RTP（设置 → 在线安装 RTP）** —— 缺 RTP 的游戏不再需要手动下载：启动器设置页第 9 项进入安装子页，列出 XP / VX / VXAce 三套官方素材包（GitHub Release 附件，20~193 MB）与安装状态，按 A 后台线程下载（直连失败自动换加速镜像）→ SHA256 校验 → 解压到卡内 `roms/rpgss/_rtp/<ENG>/`，无需重启即生效；下载进度实时显示，可按 B 返回后台继续。缺 RTP 的游戏在信息页（橙字提示）、退出提示条与崩溃归因（ENOENT）三处都会引导到该入口。另新增 `packaging/tools/auto-test.py` 掌机全自动回归测试器（launch 触发 → 内存/日志采样 → 热键注入退出 → 证据回收）与 `028-autoshot.rb` 画面取证补丁。
+- **P0/P1 闪退归因与内存观测** —— `launch-game.sh` 精确区分内核 OOM（`137` + `dmesg Killed process <GPID>`）与菜单关闭，标记 `139` 为原生 SIGSEGV、`138/140` 为外部误发 USR1/USR2，并落盘 `dmesg-oom.txt`、`last-line.txt`（`026-crash-tracepoint.rb` 的异常脚本行号）与 `bin/pocketrm-memwatch.py` 采样的 `VmRSS/Shmem` 峰值（`logs/mem.csv`）；可选 `027-bitmap-profile.rb`（`POCKETRM_MEM_PROFILE=1`）统计大尺寸 `Bitmap.new` 分配热点。新增 `packaging/tools/soak-test.sh` 无人值守压测与 `packaging/tools/qemu-test.py` QEMU 一键回归。
+- **摇杆虚拟鼠标（`025-virtual-mouse.rb`）** —— 《魔力宝贝单机版》等 RPG Maker XP 游戏的鼠标光标与点击完全依赖 Windows `user32`（`GetCursorPos` / `ScreenToClient` / `GetKeyState`），而掌机 Linux 下 `000-win32-stub.rb` 只能将它们兜底为 0，导致光标恒停在 `(0,0)`、无法点击。`bin/pocketrm-hotkeys.py` 现读取 RG DS Plus **唯一物理摇杆** `ABS_X`/`ABS_Y`（±1800；未焊接的 `ABS_RX`/`ABS_RY` 空 ADC 通道会随左摇杆漂移，绝不读取），加死区与非线性曲线按约 60Hz 积分出 640×480 逻辑坐标，与摇杆按下/L2 点击状态一起原子写入 `$POCKETRM_VMOUSE_STATE`；`025-virtual-mouse.rb` 在游戏脚本加载前接管鼠标 Win32API，驱动游戏原有 `Mouse` 模块，游戏脚本零改动。按键：**摇杆=移动光标、按下摇杆（L3/R3 任一，兼容单摇杆机型只报其中一个）=鼠标左键、L2=鼠标右键、SELECT+L=开关虚拟鼠标**（默认开；关闭后摇杆恢复方向键）。复用现有热键守护进程，不额外起进程、不 grab 手柄、不依赖 uinput。
+
 ## v0.3.2 最近修改（2026-12-30）
 
 基于 **RG DS Plus / BananaOS 0.8.1 真机验证**（RPG Maker XP《魔力宝贝单机版》477 个脚本、《King Exit》）的适配与稳定性定版：
 
 - **上屏 1024×768 原生分辨率定版** —— `launch-game.sh` 从 KMS（`card0-DSI-2/modes`）读取面板原生模式，写入 `mkxp.json` 的 `defScreenW/H=1024×768`，并对大屏 RGSS1 游戏启用 `enableHires=true` + `framebufferScalingFactor=1.6`（`1024/640`）。引擎以真实 1024×768 帧缓冲渲染，把脚本的 640×480 逻辑坐标等比放大 1.6 倍铺满上屏，无裁切、无黑边、无二次缩放失配；不能只设 `defScreenW/H` 而关闭 `enableHires`（那样帧缓冲仍为 640×480，按 1024×768 布置的标题立绘会被放大裁切，已由真机抓帧证实）。启动前同时清理抢占上屏的 CananaFileManager `menu.py` / 双屏桥接 / 启动器等进程，并向 `/run/banana/game.pid` 声明本游戏 PID 完成 DRM 让屏。
 - **掌机功能键补齐（引擎原生键位表）** —— 新增 `bin/gen-keybindings.py`，每次启动生成 mkxp-z 原生 `keybindings.mkxp<VER>`，保留全部默认绑定并追加 **SELECT→Ctrl+Shift**、**START→F8**、**F(Guide)→F5**，覆盖游戏脚本使用的 `Input::CTRL` / `SHIFT` / `F8` / `F5`；A/B/X/Y/L/R、十字键、L3/R3、R2 四倍快进与 F+Start 退出不变，实机 evdev→SDL→RGSS 全链路验证通过。
-- **Ruby 1.8 / RGSS1 脚本兼容补丁链（012–020）** —— 新增 9 个字节级保真 `preloadScript` 补丁（`$RGSS_SCRIPTS` 全程按 ASCII-8BIT 处理，GBK / Shift_JIS 原字节不变）：裸 `else`→`ensure`、Ruby 1.8 遗留语法与非法 UTF-8 字节序列、基于内置 AST 的顶层 `@ivar` / 顶层 `@@cvar` 改写（Ruby 3.1 冻结顶层 `self=nil`）、`Thread.critical=` 空操作垫片、Windows DLL/内存挂钩兼容、缺失 `alias update` 与 `Input.update` 递归修复、`Object#id`→`object_id` 别名。离线校验：477/477 脚本全量编译 0 失败，全量加载仿真 0–398 零异常进入 `399:Main`。
+- **Ruby 1.8 / RGSS1 脚本兼容补丁链（012–024）** —— 新增 13 个字节级保真 `preloadScript` 补丁（`$RGSS_SCRIPTS` 全程按 ASCII-8BIT 处理，GBK / Shift_JIS 原字节不变）：裸 `else`→`ensure`、Ruby 1.8 遗留语法与非法 UTF-8 字节序列、基于内置 AST 的顶层 `@ivar` / 顶层 `@@cvar` 改写（Ruby 3.1 冻结顶层 `self=nil`）、`Thread.critical=` 空操作垫片、Windows DLL/内存挂钩兼容、缺失 `alias update` 与 `Input.update` 递归修复、`Object#id`→`object_id` 别名。离线校验：477/477 脚本全量编译 0 失败，全量加载仿真 0–398 零异常进入 `399:Main`。
 - **性能优化：抑制高频全量 GC（021-gc-tune.rb）** —— 改写游戏自带 `004:RM内存自动清理脚本`（`GC_FREQ 1→30`、`GC_TRANSITION true→false`、`GC.start` 改增量 `full_mark: false, immediate_sweep: false`），消除 MRI Ruby 3.1 GVL 下每秒一次约 100~160ms 的全量 GC 停顿；GC 线程 CPU 从 16% 单核降至 0，会话日志 1415 行 → 152~464 行。
 - **创建角色 OOM 闪退修复（022-minimap-memfix.rb）** —— 按字节替换 `295:小地图★改~~~~~#make_all_map`：直接画到 640×640 目标位图、逐格 `stretch_blt` 并在 z=2 向下遇到首个有效图块即停，去掉 3200×3200 临时位图（hires 下含孪生位图约 82MB）与 3 万次双写 blt。此前 Panfrost 瞬态 GEM BO 积压使 shmem 冲到 461MB 触发内核 OOM killer 杀进程；实机峰值 **461MB → 252MB**，稳定 193~219MB，顺利进入地图 903，1024×768 画面与视觉效果不变。
+- **Ruby 1.8→3.1 全面兼容审计与长时行走崩溃修复（023 / 024 + 补丁链优化）** —— 对 477 个脚本（128636 行 / 4.32 MB）做语法、API、语义、编码四类静态扫描与逐点复核：确认真实移除 API 仅 `Object#id` / `Object#type` / `Thread.critical=` 与非法 UTF-8 字节（012–014、017、020、023 完整覆盖），`String#each` / `String#to_a` / `Array#choice` / `Hash#index` / `Object#taint` / `File.exists?` / `URI.escape` / 冻结 `Symbol#to_s` 修改 / 块变量遮蔽均为 0 处。`023-ruby18-object-type.rb` 恢复 `Object#type`→`class` 别名，修复实机行走约 16 分钟后 `272:人物跟随:370` 的 `nil.type` NoMethodError 闪退；`024-ruby18-text-width.rb` 修复 136 脚本 40 处中文帮助文本 `text.size*6` 因 UTF-8 字符计数导致的宽度减半（改为非 ASCII 按双半宽单位计）。同时把 015/016 两次全量 AST 遍历合并为单次并加字节预筛、013 加预筛，补丁链启动耗时 **971.5 ms → 601.9 ms（-38%）**，改写结果完全等价，477/477 全量编译 0 失败、离线加载仿真 0–398 零异常，真机进地图连续走图 shmem 峰值 112MB / 零异常。
 - **启动器与视口细节** —— 缩小 `bin/pocketrm-picker.py` 上屏封面下文字号；`002-viewport-dispose.rb` 改为仅 RGSS3 生效，不再打断 XP 的 Sprite 释放链，修复《King Exit》中途 `disposed sprite` 闪退。
 
 ## 启动器界面预览
@@ -156,6 +163,7 @@ Release 附件（KADOKAWA/Enterbrain 官方 RTP 原样重新打包）：
 | SELECT / START / F | 额外功能键 `Ctrl+Shift` / `F8` / `F5`（由 `bin/gen-keybindings.py` 生成原生键位表，供脚本菜单、自动存档、截图使用） |
 | 物理音量键 | 调节系统音量并在游戏画面上显示系统音量条 OSD |
 | 十字键 | 方向 |
+| **摇杆 / 按下摇杆 / L2（虚拟鼠标，v0.3.3）** | 移动光标 / 鼠标左键（L3 或 R3 任一，适配单摇杆机型）/ 鼠标右键（L2）（供《魔力宝贝》等依赖 Windows 鼠标 API 的游戏使用）；**SELECT+L** 开关虚拟鼠标（默认开；关闭后摇杆恢复方向键） |
 | **F + Start**（同时按住） | 强制退出并回到货架（单按 F 或 L2 不会退出） |
 
 ## 说明

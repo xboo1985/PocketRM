@@ -189,7 +189,7 @@ for p in /run/sd2/roms/rpgss/_rtp "$DATA/roms/rpgss/_rtp"; do
     done
 done
 RTP_JSON=${RTP_JSON%,}
-if [ -n "$RTP_FOUND" ]; then log "RTP:$RTP_FOUND"; else log "RTP: 未找到（缺 RTP 的游戏会报 ENOENT）"; fi
+if [ -n "$RTP_FOUND" ]; then log "RTP:$RTP_FOUND"; else log "RTP: 未找到（缺 RTP 的游戏会报 ENOENT；可在启动器 设置→在线安装 RTP 下载补齐）"; fi
 
 RUN=$SAVE/run
 rm -rf "$RUN"; mkdir -p "$RUN" || die "无法创建运行目录"
@@ -478,9 +478,12 @@ for _p in /proc/[0-9]*; do
     esac
 done
 sleep 0.3
-# banana-ui 通过 /run/banana/game.pid 判断有游戏在跑并让出 DRM master；
-# 从非货架入口（启动器/直接调用）进来时该文件可能为空，补写本脚本 pid，
-# 退出时若仍属本进程则删除，避免把菜单永久挡在后台。
+# banana-ui 与 game.pid：实测（2026-12-31 真机）banana-ui 并不因 game.pid 存在而让出
+# DRM master——它只在「自己发起启动」时先让出（ui/src/main.cpp 的 launch 流程）。
+# 外部（SSH/脚本）想以货架同款方式启动游戏，正确姿势是把游戏路径写进
+# /run/banana/launch（main.cpp:4297 "for testing over SSH"），由菜单自己执行 run=，
+# 全程 DRM 让渡、会话、退出回菜单都有 banana-ui 管理；本脚本被 banana-ui 调起时
+# 写 game.pid 仅用于 banana-ui 判断游戏是否还在跑（gamesync/cover 等用途）。
 cleanup_game_pid() {
     [ -f /run/banana/game.pid ] || return 0
     [ "$(cat /run/banana/game.pid 2>/dev/null || true)" = "$$" ] && rm -f /run/banana/game.pid 2>/dev/null || true
@@ -526,6 +529,8 @@ export LD_LIBRARY_PATH="$APP/runtime/lib:${LD_LIBRARY_PATH:-}"
 export GAMEDIR="$GAME_DIR"
 # Win32API INI 读写兜底（000-win32-stub.rb）存到本游戏独立存档目录，避免多游戏共用 runtime/Game.ini
 export POCKETRM_SAVE_DIR="$SAVE"
+# P0 异常行号打点（026-crash-tracepoint.rb）输出位置，与退出归因统一
+export POCKETRM_TRACE_FILE="$SAVE/logs/last-line.txt"
 # 缺封面（或只有静态低置信封面 .guess 待升级）时，交给 005-title-cover.rb 在游戏内抓真实标题画面
 COVER_ROOT=$DATA/roms/rpgss
 case "$ORIG_GAME" in
@@ -544,6 +549,11 @@ fi
 FF_STATE=${POCKETRM_FF_FILE:-/tmp/pocketrm-ff}
 export POCKETRM_FF_FILE="$FF_STATE"
 printf '1' > "$FF_STATE" 2>/dev/null || true
+# 摇杆虚拟鼠标状态文件（pocketrm-hotkeys.py 把唯一摇杆 ABS_X/ABS_Y 与 R3/L3 点击
+# 原子写成 "enabled x y buttons"，025-virtual-mouse.rb 喂给魔力宝贝的 Win32API 鼠标）
+VMOUSE_STATE=${POCKETRM_VMOUSE_STATE:-/tmp/pocketrm-vmouse.$$.state}
+export POCKETRM_VMOUSE_STATE="$VMOUSE_STATE"
+rm -f "$VMOUSE_STATE" 2>/dev/null || true
 export TERM=linux
 
 log "启动 RGSS$VER : $GAME_DIR"
@@ -580,25 +590,79 @@ fi
 # 菜单关闭游戏时会 TERM 本脚本，这里转给引擎（run-gw / run-retroarch 同款做法）。
 QUIT_MARK="$RUN/.hotkey-quit"
 rm -f "$QUIT_MARK"
-(
-    trap '' USR1 USR2
-    exec "$BIN" >"$SESS" 2>&1
-) &
-GPID=$!
-trap 'kill -TERM "$GPID" 2>/dev/null; cleanup_game_pid' TERM INT HUP
-HOTKEY=""
-if [ -f "$APP/bin/pocketrm-hotkeys.py" ]; then
-    python3 "$APP/bin/pocketrm-hotkeys.py" "$GPID" --marker "$QUIT_MARK" --ff-file "$FF_STATE" >>"$LOG" 2>&1 &
-    HOTKEY=$!
+# ---- DRM 让渡竞态防护（P1）----
+# 根因（真机 2026-12-31 定位）：SDL2 的 KMSDRM 在 REQURE_DRM_MASTER 默认开时，
+# 对每个连接器做 SET_MASTER + drmAuthMagic 自检，banana-ui 持有 master 时
+# AuthMagic 返回 -EACCES，引擎即报 "Error creating window: kmsdrm not available"。
+# 货架路径无此问题：banana-ui 自己发起启动前会让出 master（实测 743ms）。
+# 从 SSH 直调本脚本时 banana-ui 仍持有 master，引擎必然失败——外部启动请改走
+# /run/banana/launch（见上方说明）。此处保留双保险兜底非货架入口的偶发窗口：
+# ① 启动前探测 card0 能否成为 DRM master（最多等 20s）；
+# ② 引擎若死于建窗错误且还有重试额度，自动重拉。
+if command -v python3 >/dev/null 2>&1 && [ -e /dev/dri/card0 ]; then
+    _drm_ok=0; _drm_waited=0
+    while [ "$_drm_waited" -lt 20 ]; do
+        if python3 -c '
+import fcntl, os
+fd = os.open("/dev/dri/card0", os.O_RDWR)
+try:
+    fcntl.ioctl(fd, 0x6401)  # DRM_IOCTL_SET_MASTER：被其他进程占用时失败
+finally:
+    os.close(fd)             # 关闭 fd 释放探测期间短暂持有的 master
+' 2>/dev/null; then
+            _drm_ok=1
+            log "DRM master 空闲（等待 ${_drm_waited}s）"
+            break
+        fi
+        sleep 1
+        _drm_waited=$((_drm_waited+1))
+    done
+    [ "$_drm_ok" = 0 ] && log "警告: DRM master 20s 未释放，仍尝试启动"
 fi
-wait "$GPID"
-RC=$?
-while kill -0 "$GPID" 2>/dev/null; do
-    wait "$GPID"; W=$?; [ "$W" = 127 ] && break; RC=$W
+run_engine_once() {
+    (
+        trap '' USR1 USR2
+        exec "$BIN" >"$SESS" 2>&1
+    ) &
+    GPID=$!
+    trap 'kill -TERM "$GPID" 2>/dev/null; cleanup_game_pid' TERM INT HUP
+    HOTKEY=""
+    if [ -f "$APP/bin/pocketrm-hotkeys.py" ]; then
+        python3 "$APP/bin/pocketrm-hotkeys.py" "$GPID" --marker "$QUIT_MARK" --ff-file "$FF_STATE" \
+            --vmouse-state "$VMOUSE_STATE" >>"$LOG" 2>&1 &
+        HOTKEY=$!
+    fi
+    # P0 观测：每 5 秒采样 VmRSS/Shmem/SUnreclaim/MemAvailable，并留存 maps 供 rc=139 归因
+    MEMWATCH=""
+    if [ -f "$APP/bin/pocketrm-memwatch.py" ]; then
+        python3 "$APP/bin/pocketrm-memwatch.py" "$GPID" "$SAVE/logs/mem.csv" \
+            --maps "$SAVE/logs/maps.txt" >/dev/null 2>&1 &
+        MEMWATCH=$!
+    fi
+    wait "$GPID"
+    RC=$?
+    while kill -0 "$GPID" 2>/dev/null; do
+        wait "$GPID"; W=$?; [ "$W" = 127 ] && break; RC=$W
+    done
+    [ -n "$HOTKEY" ] && kill "$HOTKEY" 2>/dev/null
+    [ -n "$HOTKEY" ] && wait "$HOTKEY" 2>/dev/null
+    [ -n "$MEMWATCH" ] && kill "$MEMWATCH" 2>/dev/null
+    [ -n "$MEMWATCH" ] && wait "$MEMWATCH" 2>/dev/null
+}
+RC=0; ENGINE_TRY=0
+while [ "$ENGINE_TRY" -lt 3 ]; do
+    ENGINE_TRY=$((ENGINE_TRY+1))
+    run_engine_once
+    # 注意：mkxp-z 建窗失败时进程退出码可能是 0（见下方致命错误检测注释），
+    # 不能用 RC 判断重试，必须直接查 session.log 的建窗错误特征
+    if [ "$ENGINE_TRY" -lt 3 ] && grep -q 'Error creating window' "$SESS" 2>/dev/null; then
+        log "建窗失败（banana-ui DRM 让渡竞态），2s 后自动重试（$ENGINE_TRY/3）"
+        sleep 2
+        continue
+    fi
+    break
 done
-[ -n "$HOTKEY" ] && kill "$HOTKEY" 2>/dev/null
-[ -n "$HOTKEY" ] && wait "$HOTKEY" 2>/dev/null
-rm -f "$FF_STATE" 2>/dev/null || true
+rm -f "$FF_STATE" "$VMOUSE_STATE" 2>/dev/null || true
 # 游戏内实机抓到了真实标题画面 → 退出后合成标准 320×448 封面（不受本次运行成败影响）
 if [ -n "${POCKETRM_COVER_SNAP:-}" ] && [ -s "$POCKETRM_COVER_SNAP" ]; then
     if python3 "$APP/bin/auto-cover.py" --compose-snap "$POCKETRM_COVER_SNAP" "$COVER_DST" >/dev/null 2>&1; then
@@ -617,9 +681,20 @@ if [ -f "$QUIT_MARK" ]; then
 else
     # mkxp-z 遇到未捕获 Ruby 异常或建窗失败（OpenGL/dummy）时进程退出码仍可能是 0，
     # 不能只看 RC 就标「正常退出」：检查 session.log 里的明确致命特征并改成非零退出 + game_crash。
+    # P0：异常退出时抓内核 OOM / Panfrost 现场；exec 后引擎沿用 GPID，可精确匹配
+    DMESG_FILE="$SAVE/logs/dmesg-oom.txt"
+    rm -f "$DMESG_FILE" 2>/dev/null || true
+    if [ "$RC" -ne 0 ]; then
+        dmesg 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-kill|panfrost.*(fault|timeout|mmu_map)' | tail -n 20 > "$DMESG_FILE" 2>/dev/null || true
+    fi
+    TRACE_FILE="${POCKETRM_TRACE_FILE:-$SAVE/logs/last-line.txt}"
     FATAL_RE='Error creating window|Error creating renderer|\((NoMethodError|RGSSError|LoadError|RuntimeError|ArgumentError|TypeError|NameError|ZeroDivisionError|SyntaxError|IndexError|IOError|NotImplementedError|SecurityError|RangeError|RegexpError|EncodingError|SystemCallError|FrozenError|NoMatchingPatternError)\)|\(Errno::[A-Za-z0-9]+\)'
     if [ -f "$SESS" ] && grep -Eq "$FATAL_RE" "$SESS" 2>/dev/null; then
         FIRST_ERR=$(grep -E -m1 "$FATAL_RE" "$SESS" 2>/dev/null | tr -d '\r\n' | cut -c1-180)
+        # 缺 RTP 的游戏典型表现为素材 ENOENT：给用户「启动器内安装」的可执行提示
+        if [ -z "$RTP_FOUND" ] && [ "$VER" -ge 1 ] && printf '%s' "$FIRST_ERR" | grep -q "Errno::ENOENT"; then
+            FIRST_ERR="缺少RTP素材,启动器设置内可在线安装 | $(printf '%s' "$FIRST_ERR" | cut -c1-120)"
+        fi
         printf '%s\n' "$FIRST_ERR" > "$SAVE/logs/last-error.txt" 2>/dev/null || true
         RC=1
         KIND="启动失败（脚本或显示异常，详见 session.log）"
@@ -628,7 +703,18 @@ else
     else
         case "$RC" in
             0)        KIND="正常退出" ;;
-            137|143)  KIND="信号收尾（菜单关闭）" ;;
+            137)
+                      # 137 不再一律当成菜单关闭：dmesg 若记录 Killed process <GPID> 即为 OOM
+                      KIND="信号收尾（菜单关闭）"
+                      if [ -s "$DMESG_FILE" ] && grep -q "Killed process $GPID" "$DMESG_FILE" 2>/dev/null; then
+                          KIND="内核 OOM 杀死（Panfrost/GPU 显存不足，详见 dmesg-oom.txt）"
+                          printf 'game_crash\nreason=kernel OOM (Killed process %s)\nrc=%s\n' "$GPID" "$RC" > "$STATUS_FILE" 2>/dev/null || true
+                      fi
+                      ;;
+            139)      KIND="异常退出（SIGSEGV 原生崩溃，详见 maps.txt 与 session.log）" ;;
+            138|140)  KIND="异常退出（外部误发 SIGUSR1/SIGUSR2）" ;;
+            9)        KIND="内核 OOM 杀死（SIGKILL）" ;;
+            143)      KIND="信号收尾（菜单关闭）" ;;
             *)
                       KIND="异常退出"
                       REASON=$(tail -n 15 "$SESS" 2>/dev/null | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-180)
@@ -637,8 +723,21 @@ else
                       ;;
         esac
     fi
+    case "$RC" in
+        9|138|139|140)
+            REASON=$(tail -n 15 "$SESS" 2>/dev/null | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-180)
+            printf 'game_crash\nreason=%s\nrc=%s\n' "$REASON" "$RC" > "$STATUS_FILE" 2>/dev/null || true
+            ;;
+    esac
+    if [ "$RC" -ne 0 ] && [ -s "$TRACE_FILE" ]; then
+        log "最后异常位置: $(tail -n 3 "$TRACE_FILE" | tr '\n' ' ' | cut -c1-300)"
+    fi
 fi
 log "退出码 $RC（$KIND），运行 ${DUR}s"
+if [ -s "$SAVE/logs/mem.csv" ]; then
+    awk -F, 'NR>1 {if($2+0>mr)mr=$2+0; if($6+0>ms)ms=$6+0; if($9+0<ma||ma==0)ma=$9+0} END {printf "memory peak: VmRSS=%d MB, Shmem=%d MB, min MemAvailable=%d MB\n", mr/1024, ms/1024, ma/1024}' \
+        "$SAVE/logs/mem.csv" >>"$LOG" 2>/dev/null || true
+fi
 
 # 把引擎日志尾部收进 launcher.log：一次崩溃现场就够定位，不用再去翻别的文件
 if [ -s "$SESS" ]; then
