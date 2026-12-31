@@ -465,6 +465,20 @@ fi
 # 也能 set_crtc 覆盖上屏：实测进游戏后上屏变成它的二维码状态页、mkxp-z 退出时报
 # ERROR: Could not restore CRTC；若它先占屏，mkxp-z 直接报 Error creating window:
 # kmsdrm not available 秒退。只停占屏的 UI/桥接进程，不动 CananaFileManager --daemon 网页服务。
+# 2026-12-31 真机修复：本脚本常由 pocketrm-picker.py 作为子进程拉起（货架 1A 直启
+# `picker <游戏路径>` 或启动器里选游戏，start_new_session=True）。此前把 picker 一并
+# kill 会触发它的 SIGTERM 处理器（_on_sig→killpg）把本脚本反杀——游戏从未启动、
+# store-app 状态 0 退出、菜单闪回，表象就是"所有游戏从启动器/货架点进去都闪退"。
+# 修复：先收集祖先 PID 链，kill 循环一律跳过祖先（非祖先的残留 picker 仍照杀，
+# 其信号处理器会顺带停掉桥接、释放 DRM master，行为不变）。
+_anc=" $$"
+_a=$$
+while :; do
+    _pp=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$_a/status 2>/dev/null)
+    case "$_pp" in ""|0|1) break ;; esac
+    _anc="$_anc $_pp"
+    _a=$_pp
+done
 for _p in /proc/[0-9]*; do
     [ -r "$_p/cmdline" ] || continue
     _cmd=$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null) || continue
@@ -472,12 +486,55 @@ for _p in /proc/[0-9]*; do
         *cananafilemanager*/menu.py*|*easyrpg-app-bridge*|*pocketrm-picker.py*)
             _pid=${_p##*/}
             [ "$_pid" = "$$" ] && continue
+            case "$_anc" in *" $_pid "*) continue ;; esac
             log "释放上屏：停止冲突进程 $_pid (${_cmd:0:120})"
             kill -TERM "$_pid" 2>/dev/null || true
             ;;
     esac
 done
 sleep 0.3
+# ---- 音频独占预检：清理泄漏的 RetroArch/EasyRPG 残留实例 ----
+# asound.conf 的 default 播放走 banana_eq → hw:1 直连（无 dmix），独占打开。
+# 实测（2026-12-31 真机）：EasyRPG 的 RetroArch 实例退出时进程泄漏（菜单已回、
+# banana-ui 认为游戏已结束，但 retroarch 还活着持有 pcmC1D0p），此后 OpenAL
+# alcOpenDevice 失败，mkxp-z 按"致命初始化错误"路径 SDL_DestroyWindow+return 0
+# （engine/src/main.cpp:662）静默退出，退出码还是 0——表象即所有游戏 3 秒内
+# "正常退出"的闪退。本脚本被菜单调起时必然处于无游戏状态，此时任何持有
+# /dev/snd/pcm* 的 retroarch 实例都属泄漏：先 TERM，1.5s 不退再 KILL。
+for _p in /proc/[0-9]*; do
+    [ -r "$_p/cmdline" ] || continue
+    _cmd=$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null) || continue
+    case "$_cmd" in *retroarch*) ;; *) continue ;; esac
+    _holds=""
+    for _fd in "$_p"/fd/*; do
+        _t=$(readlink "$_fd" 2>/dev/null) || continue
+        case "$_t" in /dev/snd/pcm*) _holds="$_t"; break ;; esac
+    done
+    [ -z "$_holds" ] && continue
+    case "$_anc" in *" ${_p##*/} "*) continue ;; esac
+    _pid=${_p##*/}
+    log "音频被残留进程占用（$_holds）：清理泄漏的 retroarch $_pid (${_cmd:0:90})"
+    kill -TERM "$_pid" 2>/dev/null || true
+done
+for _i in 1 2 3; do
+    _left=""
+    for _p in /proc/[0-9]*; do
+        [ -r "$_p/cmdline" ] || continue
+        _cmd=$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null) || continue
+        case "$_cmd" in *retroarch*) ;; *) continue ;; esac
+        _pid=${_p##*/}
+        kill -0 "$_pid" 2>/dev/null || continue
+        case "$_anc" in *" $_pid "*) continue ;; esac
+        for _fd in "$_p"/fd/*; do
+            _t=$(readlink "$_fd" 2>/dev/null) || continue
+            case "$_t" in /dev/snd/pcm*) _left="$_pid"; break ;; esac
+        done
+        [ -n "$_left" ] && break
+    done
+    [ -z "$_left" ] && break
+    sleep 0.5
+    [ "$_i" = 2 ] && kill -KILL "$_left" 2>/dev/null || true
+done
 # banana-ui 与 game.pid：实测（2026-12-31 真机）banana-ui 并不因 game.pid 存在而让出
 # DRM master——它只在「自己发起启动」时先让出（ui/src/main.cpp 的 launch 流程）。
 # 外部（SSH/脚本）想以货架同款方式启动游戏，正确姿势是把游戏路径写进

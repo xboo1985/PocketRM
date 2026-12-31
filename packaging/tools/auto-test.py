@@ -300,8 +300,12 @@ def main():
         log("无法写 .autoshot 标记，本轮无游戏内截图")
 
     # ---- 触发 /run/banana/launch（banana-ui 官方外部启动入口）----
-    with open("/run/banana/launch", "w") as f:
+    # 原子写入：banana-ui 轮询该文件，open("w") 的截断窗口会让它读到空路径
+    # （真机日志 "no game at "，2026-12-31 定位）。写临时文件后 rename。
+    _tmp = "/run/banana/.launch.tmp"
+    with open(_tmp, "w") as f:
         f.write(args.game + "\n")
+    os.replace(_tmp, "/run/banana/launch")
     log("已写入 /run/banana/launch，等待引擎出现…")
     t0 = time.time()
     pid = None

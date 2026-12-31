@@ -2,6 +2,15 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.4] - 2026-12-31
+
+### 修复：从启动器/货架启动任何游戏都在数秒内"闪退"（两层根因）
+
+- **根因一（v0.3.2 引入）：launch-game.sh 的"释放上屏"冲突清理误杀自己的父进程 picker**。货架直启（`pocketrm-picker.py <游戏路径>`）与启动器选游戏都以 picker 为父进程；v0.3.2 把 `*pocketrm-picker.py*` 加入 DRM 冲突 kill 清单后，启动器杀 picker → picker 的 SIGTERM 处理器（`_on_sig`）在 `launch_game` 的 `except BaseException` 分支里 `os.killpg` 把刚启动的 launch-game.sh 整组反杀——游戏从未启动、store-app 状态 0 退出、菜单闪回。修复：启动器先收集祖先 PID 链（/proc 逐级 PPid），kill 循环一律跳过祖先；非祖先的残留 picker 仍照杀（其信号处理器会顺带停桥接、释放 DRM master，行为不变）。
+- **根因二（环境）：EasyRPG 的 RetroArch 实例泄漏后独占音频，所有游戏 3 秒内静默退出 0**。asound.conf 的 default 播放走 banana_eq → hw:1 直连（无 dmix、独占）；一个泄漏的 retroarch（菜单已回但进程仍活）持有 pcmC1D0p 后，OpenAL `alcOpenDevice` 失败，mkxp-z 走 engine/src/main.cpp:662 的致命初始化路径 `SDL_DestroyWindow+return 0`——退出码为 0，归因完全不显眼。修复：启动器在启动引擎前扫描持有 `/dev/snd/pcm*` 的 retroarch 进程（此时必然处于无游戏状态，属泄漏），先 TERM 1.5s 再 KILL，并落日志 `音频被残留进程占用…清理泄漏的 retroarch`。
+- **验证（真机）**：《魔女之家 ver1.09a 简体中文版》（RPG Maker VX / Game.rgss2a）完整跑通——标题画面（RPG MAKER VX logo/木桁架房屋背景/中文菜单「从头开始·继续·结束」）渲染正常，游戏内截图 5 张，F+Start 热键干净退出、banana-ui 菜单恢复；峰值 VmRSS 82.5MB、最低可用内存 401MB、OOM 增量 0；带音频清理逻辑回归一轮 clean-exit。
+- **配套**：`auto-test.py` 的 /run/banana/launch 触发改为临时文件 + 原子 rename（banana-ui 轮询该文件，open("w") 的截断窗口会让它读到空路径并记 `no game at `）；banana-ui 库对新拷入游戏的重扫仅在菜单 HOME 界面执行（2s 防抖），新游戏入库需回到主界面一次。
+
 ## [0.3.3] - 2026-12-30
 
 ### RTP 在线安装：缺 RTP 的游戏可在启动器内一键补齐素材（2026-12-31）
