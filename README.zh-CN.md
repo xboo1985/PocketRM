@@ -15,10 +15,10 @@
 
 > **非官方声明。** PocketRM 是一款面向 BananaOS 的非官方应用，并非由 BananaOS 开发者制作、认可或支持，也不与其存在任何关联。支持与问题反馈请提交到本项目自己的 [issue 追踪器](https://github.com/xboo1985/PocketRM/issues)，而非 BananaOS 项目。
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.2"><strong>v0.3.2 · 正式版</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.4"><strong>v0.3.4 · 正式版</strong></a> · BananaOS 0.8.1</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.2/PocketRM-v0.3.2-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 11.4 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="#rtp-资源包可选">RTP 资源包</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.4/PocketRM-v0.3.4-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 17.4 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="#rtp-资源包可选">RTP 资源包</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
 </p>
 
 ## 这是什么
@@ -52,9 +52,15 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 - **系统货架图标 + 幂等安装/卸载** —— `install.sh` 逐字节保留地把 `[rpgss]` 合并进 `systems.conf`，用 `shelf-icon.py` 把 `icons.rpgss` 写入当前主题 json，并在两卡创建 RTP 目录。`uninstall.sh` 反向还原注册并移除应用，游戏、存档与封面全部保留。
 - **安装无需编译器** —— 辅助脚本全部是纯 Python 3 + ctypes，无 pip 依赖。
 
+## v0.3.4 最近修改（2026-12-31 / 2027-01-01）
+
+- **启动器字体可换、支持自己加字体（与游戏字体解耦）**：启动器默认字体由像素体改为随包内置的 **思源黑体 Noto Sans SC Medium**（SIL OFL 1.1，清晰非像素），不再和游戏共用像素字体。设置页新增 **「启动器字体」**（按 `A` 或 `← →` 循环切换，立即生效并保存，选中时下方框显示实时预览句，可随时切回原 `Fusion Pixel` 像素体）与 **「扫描新字体」**。把 `.ttf` / `.otf` 放进卡 1 `/data/roms/rpgss/fonts/` 或卡 2 `/run/sd2/roms/rpgss/fonts/`（目录与说明文件自动生成），按 `Y` 进设置页会自动扫描，也可手动按 `A` 重扫。坏字体拒绝切换、已删字体自动回退默认；无中文字形会标注「·无中文」。原「字体大小」更名为 **「游戏字号」**，只作用于游戏，不再与启动器字体混淆。
+- **设置页扩为 12 行**：改用 `SETTINGS_KEYS` 键名驱动显示与操作，消除手写行号错位；「在线安装 RTP」移至第 11 项；行距收紧，预览/提示框与底栏不重叠。
+- **修复从启动器/货架启动游戏数秒内闪退（合并 v0.3.3 后已验证的修复）**：清理上屏进程时跳过 picker 祖先链，避免 SIGTERM 处理函数 `killpg` 误杀刚拉起的游戏；启动前清理残留 RetroArch 对独占声卡（ALSA `hw:1`）的占用，避免 OpenAL 打不开设备导致引擎静默退出 0。
+
 ## v0.3.3 最近修改（2026-12-30 / 2026-12-31）
 
-- **启动器内在线安装 RTP（设置 → 在线安装 RTP）** —— 缺 RTP 的游戏不再需要手动下载：启动器设置页第 9 项进入安装子页，列出 XP / VX / VXAce 三套官方素材包（GitHub Release 附件，20~193 MB）与安装状态，按 A 后台线程下载（直连失败自动换加速镜像）→ SHA256 校验 → 解压到卡内 `roms/rpgss/_rtp/<ENG>/`，无需重启即生效；下载进度实时显示，可按 B 返回后台继续。缺 RTP 的游戏在信息页（橙字提示）、退出提示条与崩溃归因（ENOENT）三处都会引导到该入口。另新增 `packaging/tools/auto-test.py` 掌机全自动回归测试器（launch 触发 → 内存/日志采样 → 热键注入退出 → 证据回收）与 `028-autoshot.rb` 画面取证补丁。
+- **启动器内在线安装 RTP（设置 → 在线安装 RTP）** —— 缺 RTP 的游戏不再需要手动下载：启动器设置页第 11 项进入安装子页，列出 XP / VX / VXAce 三套官方素材包（GitHub Release 附件，20~193 MB）与安装状态，按 A 后台线程下载（直连失败自动换加速镜像）→ SHA256 校验 → 解压到卡内 `roms/rpgss/_rtp/<ENG>/`，无需重启即生效；下载进度实时显示，可按 B 返回后台继续。缺 RTP 的游戏在信息页（橙字提示）、退出提示条与崩溃归因（ENOENT）三处都会引导到该入口。另新增 `packaging/tools/auto-test.py` 掌机全自动回归测试器（launch 触发 → 内存/日志采样 → 热键注入退出 → 证据回收）与 `028-autoshot.rb` 画面取证补丁。
 - **P0/P1 闪退归因与内存观测** —— `launch-game.sh` 精确区分内核 OOM（`137` + `dmesg Killed process <GPID>`）与菜单关闭，标记 `139` 为原生 SIGSEGV、`138/140` 为外部误发 USR1/USR2，并落盘 `dmesg-oom.txt`、`last-line.txt`（`026-crash-tracepoint.rb` 的异常脚本行号）与 `bin/pocketrm-memwatch.py` 采样的 `VmRSS/Shmem` 峰值（`logs/mem.csv`）；可选 `027-bitmap-profile.rb`（`POCKETRM_MEM_PROFILE=1`）统计大尺寸 `Bitmap.new` 分配热点。新增 `packaging/tools/soak-test.sh` 无人值守压测与 `packaging/tools/qemu-test.py` QEMU 一键回归。
 - **摇杆虚拟鼠标（`025-virtual-mouse.rb`）** —— 《魔力宝贝单机版》等 RPG Maker XP 游戏的鼠标光标与点击完全依赖 Windows `user32`（`GetCursorPos` / `ScreenToClient` / `GetKeyState`），而掌机 Linux 下 `000-win32-stub.rb` 只能将它们兜底为 0，导致光标恒停在 `(0,0)`、无法点击。`bin/pocketrm-hotkeys.py` 现读取 RG DS Plus **唯一物理摇杆** `ABS_X`/`ABS_Y`（±1800；未焊接的 `ABS_RX`/`ABS_RY` 空 ADC 通道会随左摇杆漂移，绝不读取），加死区与非线性曲线按约 60Hz 积分出 640×480 逻辑坐标，与摇杆按下/L2 点击状态一起原子写入 `$POCKETRM_VMOUSE_STATE`；`025-virtual-mouse.rb` 在游戏脚本加载前接管鼠标 Win32API，驱动游戏原有 `Mouse` 模块，游戏脚本零改动。按键：**摇杆=移动光标、按下摇杆（L3/R3 任一，兼容单摇杆机型只报其中一个）=鼠标左键、L2=鼠标右键、SELECT+L=开关虚拟鼠标**（默认开；关闭后摇杆恢复方向键）。复用现有热键守护进程，不额外起进程、不 grab 手柄、不依赖 uinput。
 
@@ -99,7 +105,7 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 
 在 **RG DS / RG DS Plus**（BananaOS 0.8.1）上：
 
-1. 下载 [v0.3.2 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.2/PocketRM-v0.3.2-BananaOS-aarch64.zip)；
+1. 下载 [v0.3.4 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.4/PocketRM-v0.3.4-BananaOS-aarch64.zip)（17.4 MiB）；
 2. 解压到第一张卡的 **`/data/store` 目录**。ZIP 顶层直接是 `apps/` 和 `tiles/`，没有 `store/` 外层，也没有 `roms/ports/`；
 3. 若手动解压，建议再运行一次 `sh /data/store/install.sh`（自动补可执行权限并注册）；打开 **PocketRM** 磁贴，`launch.sh` 也会自动补注册并进入双屏启动器（首次打开先选中文或 English），系统货架「RPG Maker」行里的单个游戏图标仍是选中直启；
 4. 把你自己的 RPG Maker XP / VX / VX Ace 游戏**文件夹**（含 `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`）或 `.zip` 包放到任意一张卡的 `roms/rpgss/`。ZIP 不含任何商业游戏；

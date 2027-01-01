@@ -40,6 +40,16 @@ for base in "$DATA/roms" /run/sd2/roms; do
     [ -d "$base" ] || continue
     mkdir -p "$base/rpgss/_rtp/XP" "$base/rpgss/_rtp/VX" "$base/rpgss/_rtp/VXAce" 2>/dev/null || continue
     d="$base/rpgss"
+    fd="$d/fonts"
+    if mkdir -p "$fd" 2>/dev/null; then
+        [ -f "$fd/放字体说明-README.txt" ] || cat > "$fd/放字体说明-README.txt" <<'FEOF'
+把 .ttf / .otf 字体文件复制到本目录，打开 PocketRM 启动器设置页会自动扫描，
+或点「扫描新字体」立即识别，再在「启动器字体」一项切换即可（只影响启动器，不影响游戏字体）。
+
+Drop .ttf / .otf font files here. Open PocketRM Settings (or press A on Scan Fonts)
+to detect them, then pick one under Launcher Font. Only affects the launcher UI.
+FEOF
+    fi
     [ -f "$d/README.txt" ] || cat > "$d/README.txt" <<'EOF'
 把 RPG Maker XP / VX / VX Ace 的游戏文件夹（含 Game.ini / Game.rgss3a / Game.rgssad / Game.exe）
 整个放进本目录，或打包成 .zip 放进来。游戏会出现在主菜单的 RPG Maker 货架里，选中即运行。

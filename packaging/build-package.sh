@@ -39,6 +39,10 @@ for p in "$ROOT/packaging/app/patches/"*; do
     cp "$p" "$APP_STAGE/patches/"
 done
 find "$ROOT/packaging/app/assets" -maxdepth 1 -type f -exec cp {} "$APP_STAGE/assets/" \;
+if [ -d "$ROOT/packaging/app/fonts" ]; then
+    mkdir -p "$APP_STAGE/fonts"
+    find "$ROOT/packaging/app/fonts" -maxdepth 1 -type f -exec cp {} "$APP_STAGE/fonts/" \;
+fi
 cp "$ROOT/LICENSE-PocketRM.md" "$APP_STAGE/assets/" 2>/dev/null || true
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP_STAGE/assets/" 2>/dev/null || true
 cp "$ROOT/packaging/tiles/PocketRM.sh" "$STAGE/tiles/PocketRM.sh"

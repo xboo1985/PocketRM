@@ -35,7 +35,13 @@ PocketRM 运行时链接的全部第三方组件。主程序为 mkxp-z（GPLv2+�
 | SDL2_image 2.0.8 | 图像解码；运行时由 `/usr/lib64` 加载 |
 | glibc / libm / libgcc_s / libstdc++ / zlib / ALSA 等 | 系统基础库 |
 
-## 四、源码出处说明
+## 四、随包内置字体（`apps/pocketrm/fonts/`）
+
+| 组件 | 说明 | 许可 | 上游仓库 |
+|---|---|---|---|
+| Noto Sans SC Medium（思源黑体） | 启动器默认界面字体，文件 `NotoSansSC-Medium.otf`，完整许可文本见同目录 `OFL.txt` | SIL Open Font License 1.1 | https://github.com/notofonts/noto-cjk |
+
+## 五、源码出处说明
 
 - `engine/` 目录来自上游 mkxp-z 仓库的 `HEAD` 快照（`git archive`），未混入本机构建产物。
 - `subprojects/` 下仅保留 meson wrap 声明（`*.wrap`）与 wrapdb 补丁（`packagefiles/`）；

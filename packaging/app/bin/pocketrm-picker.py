@@ -40,6 +40,9 @@ except Exception:
 W, H = 640, 480
 FONT_PATH = "/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf"
 UI_FONT_SCALE = 1.5
+BUNDLED_FONT_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fonts"))
+DEFAULT_UI_FONT = os.path.join(BUNDLED_FONT_DIR, "NotoSansSC-Medium.otf")
+_UI_FONT_PATH = DEFAULT_UI_FONT if os.path.isfile(DEFAULT_UI_FONT) else FONT_PATH
 ROOTS = ["/data/roms/rpgss", "/run/sd2/roms/rpgss"]
 SAVE_ROOT = "/run/sd2/roms/savestates/rpgss"
 INDEX_PATH = "/data/roms/rpgss/.pocketrm-cache/index.json"
@@ -127,6 +130,14 @@ _ttf.TTF_RenderUTF8_Blended.argtypes = [ctypes.c_void_p, ctypes.c_char_p, SDL_Co
 _ttf.TTF_RenderUTF8_Blended.restype = ctypes.c_void_p
 _ttf.TTF_SizeUTF8.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
                               ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+for _fn, _at, _rt in (
+    ("TTF_FontFaceFamilyName", [ctypes.c_void_p], ctypes.c_char_p),
+    ("TTF_GlyphIsProvided", [ctypes.c_void_p, ctypes.c_uint16], ctypes.c_int),
+    ("TTF_CloseFont", [ctypes.c_void_p], None),
+):
+    if hasattr(_ttf, _fn):
+        getattr(_ttf, _fn).argtypes = _at
+        getattr(_ttf, _fn).restype = _rt
 
 SDL_INIT_VIDEO = 0x00000020
 SDL_INIT_JOYSTICK = 0x00000200
@@ -177,13 +188,17 @@ class Canvas:
         self.clear(BG)
 
     def font(self, size):
-        # 界面字体统一放大 2 倍：12px 像素字按整数倍 24px 渲染保持锐利，
-        # text_size / wrap / ellipsis / text_right / text_center 全部自动按放大后宽度计算。
-        f = Canvas._fonts.get(size)
+        # 启动器界面字体与游戏内字体解耦：按 (路径, 字号) 缓存句柄
+        fpath = _UI_FONT_PATH or FONT_PATH
+        f = Canvas._fonts.get((fpath, size))
         if f is None:
             px = max(1, int(round(size * UI_FONT_SCALE)))
-            f = _ttf.TTF_OpenFont(FONT_PATH.encode(), px)
-            Canvas._fonts[size] = f
+            f = _ttf.TTF_OpenFont(fpath.encode(), px)
+            if not f and fpath != FONT_PATH:
+                fpath = FONT_PATH
+                f = _ttf.TTF_OpenFont(FONT_PATH.encode(), px)
+            if f:
+                Canvas._fonts[(fpath, size)] = f
         return f
 
     def clear(self, color):
@@ -913,7 +928,7 @@ def rtp_state(rgss):
 
 
 # ---------------- 在线安装 RTP ----------------
-# 官方三套 RTP 不随主包分发（合计约 250 MB）。设置页第 8 行进入安装页，从 GitHub Release
+# 官方三套 RTP 不随主包分发（合计约 250 MB）。设置页第 11 项进入安装页，从 GitHub Release
 # 在线下载（直连失败自动尝试加速镜像）→ SHA256 校验 → 解压到卡内 roms/rpgss/_rtp/<ENG>/，
 # 与 launch-game.sh 的「卡上放 zip 自动展开」共用同一目录与校验口径（Graphics 非空）。
 RTP_RELEASE_URL = "https://github.com/xboo1985/PocketRM/releases/download/v0.2.11"
@@ -1546,9 +1561,183 @@ def bottom_screen(games, sel=0, screen="info", notice=""):
     return c
 
 
+# ---------------- 启动器界面字体（与游戏字体解耦） ----------------
+_FONT_LIST_CACHE = {"t": 0.0, "list": []}
+_FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"ttcf", b"true", b"typ1")
+_FONT_README = "放字体说明-README.txt"
+
+
+def _custom_font_dirs():
+    """两张卡各自的自定义字体目录：(路径, 排序用卡号)。兼容 fonts 与 Fonts 两种大小写。"""
+    dirs = []
+    seen = set()
+    for idx, root in enumerate(ROOTS):
+        for sub in ("fonts", "Fonts"):
+            p = os.path.join(root, sub)
+            key = os.path.normcase(os.path.normpath(p))
+            if key not in seen:
+                seen.add(key)
+                dirs.append((p, idx + 1))
+    return dirs
+
+
+def ensure_user_font_dirs():
+    """自动创建卡1/卡2的 roms/rpgss/fonts 目录并写入说明文件（已存在则不覆盖）。"""
+    created = []
+    for root in ROOTS:
+        d = os.path.join(root, "fonts")
+        try:
+            os.makedirs(d, exist_ok=True)
+            rp = os.path.join(d, _FONT_README)
+            if not os.path.isfile(rp):
+                with open(rp, "w", encoding="utf-8") as fh:
+                    fh.write(
+                        "把 .ttf / .otf 字体文件复制到本目录，打开 PocketRM 启动器设置页会自动扫描，\n"
+                        "或点「扫描新字体」立即识别，再在「启动器字体」一项切换即可（只影响启动器，不影响游戏字体）。\n\n"
+                        "Drop .ttf / .otf font files here. Open PocketRM Settings (or press A on Scan Fonts)\n"
+                        "to detect them, then pick one under Launcher Font. Only affects the launcher UI.\n"
+                    )
+            created.append(d)
+        except OSError:
+            pass
+    return created
+
+
+def _probe_font_file(path):
+    """用文件魔数初筛 + TTF_OpenFont 实开验证，返回 (family, has_cjk) 或 None（坏字体）。"""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4)
+        if head not in _FONT_MAGIC:
+            return None
+        f = _ttf.TTF_OpenFont(path.encode("utf-8"), 18)
+        if not f:
+            return None
+        try:
+            fam = ""
+            if hasattr(_ttf, "TTF_FontFaceFamilyName"):
+                raw = _ttf.TTF_FontFaceFamilyName(f)
+                if raw:
+                    fam = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+            cjk = bool(_ttf.TTF_GlyphIsProvided(f, 20013)) if hasattr(_ttf, "TTF_GlyphIsProvided") else True
+        finally:
+            if hasattr(_ttf, "TTF_CloseFont"):
+                _ttf.TTF_CloseFont(f)
+        return (fam.strip() or os.path.splitext(os.path.basename(path))[0], cjk)
+    except Exception:
+        return None
+
+
+def list_launcher_fonts(force=False):
+    """启动器候选字体：内置思源黑体优先 → 卡1/卡2 fonts 目录 → 原像素体 → 系统字体（上限 80）。"""
+    now = time.monotonic()
+    if not force and _FONT_LIST_CACHE["list"] and now - _FONT_LIST_CACHE["t"] < 5.0:
+        return _FONT_LIST_CACHE["list"]
+    out = []
+    seen = set()
+
+    def add(path, kind, src_zh, src_en, fixed_label=None):
+        key = os.path.normcase(os.path.realpath(path))
+        if key in seen or not os.path.isfile(path):
+            return False
+        if not path.lower().endswith((".ttf", ".otf")):
+            return False
+        probed = _probe_font_file(path)
+        if probed is None:
+            return False
+        seen.add(key)
+        fam, cjk = probed
+        lbl = fixed_label or fam
+        if not cjk:
+            lbl += tr("·无中文", " (no CJK)")
+        out.append({
+            "file": os.path.basename(path), "path": path, "kind": kind,
+            "label": lbl, "src": tr(src_zh, src_en), "cjk": cjk,
+        })
+        return True
+
+    # 1) 内置默认：清晰非像素黑体
+    add(DEFAULT_UI_FONT, "builtin", "内置", "Built-in",
+        fixed_label=tr("思源黑体 Medium", "Noto Sans SC Medium"))
+    # 2) 用户自定义目录
+    for d, card_no in _custom_font_dirs():
+        if not os.path.isdir(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))[:200]
+        except OSError:
+            continue
+        for fn in names:
+            add(os.path.join(d, fn), "custom", "卡%d字体目录" % card_no, "Card %d fonts" % card_no)
+    # 3) 原像素体（用户可手动切回）
+    add(FONT_PATH, "pixel", "像素体", "Pixel")
+    # 4) 系统字体兜底
+    sys_added = 0
+    for sroot in ("/usr/share/fonts",):
+        if not os.path.isdir(sroot):
+            continue
+        for r, _ds, files in os.walk(sroot):
+            for fn in sorted(files):
+                if sys_added >= 80:
+                    break
+                if add(os.path.join(r, fn), "system", "系统", "System"):
+                    sys_added += 1
+    _FONT_LIST_CACHE["t"] = now
+    _FONT_LIST_CACHE["list"] = out
+    return out
+
+
+def set_ui_font_path(path):
+    """试开验证后切换启动器字体，并释放旧文字纹理缓存触发重绘；失败保持原字体不变。"""
+    global _UI_FONT_PATH
+    if not path or not os.path.isfile(path):
+        return False
+    probe = _ttf.TTF_OpenFont(path.encode("utf-8"), 18)
+    if not probe:
+        return False
+    if hasattr(_ttf, "TTF_CloseFont"):
+        _ttf.TTF_CloseFont(probe)
+    _UI_FONT_PATH = path
+    for ts in list(Canvas._textsurf.values()):
+        try:
+            _sdl.SDL_FreeSurface(ts)
+        except Exception:
+            pass
+    Canvas._textsurf.clear()
+    return True
+
+
+def apply_launcher_font(saved_name):
+    """按 settings.json 中的字体文件名恢复启动器字体；找不到/打不开回退内置默认。返回生效文件名。"""
+    fonts = list_launcher_fonts(force=True)
+    target = None
+    if saved_name:
+        low = saved_name.lower()
+        for f in fonts:
+            if f["file"].lower() == low:
+                if set_ui_font_path(f["path"]):
+                    return f["file"]
+                break
+    for f in fonts:
+        if set_ui_font_path(f["path"]):
+            return f["file"]
+    if set_ui_font_path(FONT_PATH):
+        return os.path.basename(FONT_PATH)
+    return saved_name or ""
+
+
+def launcher_font_value(saved_name):
+    cur_base = os.path.basename(_UI_FONT_PATH or "")
+    for f in list_launcher_fonts():
+        if f["file"] == cur_base or (saved_name and f["file"] == saved_name):
+            return f["label"]
+    return saved_name or os.path.splitext(cur_base)[0] or tr("默认", "Default")
+
+
 SETTINGS_PATH = "/data/store/apps/pocketrm/settings.json"
 DEFAULT_SETTINGS = {
     "language": "zh",
+    "launcher_font": "",
     "scale_mode": "nearest",
     "font_scale": 1.25,
     "brightness": 60,
@@ -1589,6 +1778,10 @@ def load_settings():
     if cfg["fps_limit"] not in (30, 60):
         cfg["fps_limit"] = 60
     set_cur_lang(cfg["language"])
+    try:
+        cfg["launcher_font"] = apply_launcher_font(cfg.get("launcher_font", ""))
+    except Exception:
+        pass
     return cfg
 
 
@@ -1604,26 +1797,32 @@ def save_settings(cfg):
         return False
 
 
-# 设置页布局常量（10 行：首行语言切换，第 4 行字体大小，第 9 行在线安装 RTP），绘制与触摸热区共用
-SET_Y0, SET_ROW_H, SET_ROW_STEP = 44, 32, 34
+# 设置页布局常量（12 行，顺序与 SETTINGS_KEYS 一一对应），绘制与触摸热区共用
+SET_Y0, SET_ROW_H, SET_ROW_STEP = 44, 24, 28
 FONT_SCALE_CHOICES = (1.0, 1.25, 1.33, 1.5)
-SET_ADJUSTABLE_ROWS = (0, 2, 3, 4, 5, 6)  # 支持左右调整或按 A 切换的行
+SETTINGS_KEYS = ("language", "rescan", "scale_mode", "font_scale", "ui_font", "ui_font_scan",
+                 "brightness", "fps_limit", "save_backup", "clear_thumb", "rtp_install", "diag")
+SET_ADJUSTABLE_ROWS = tuple(i for i, k in enumerate(SETTINGS_KEYS) if k in (
+    "language", "scale_mode", "font_scale", "ui_font", "brightness", "fps_limit", "save_backup"))
 
 
 def settings_rows(cfg, thumb_count=0):
     lang_val = "中文" if cfg.get("language", "zh") == "zh" else "English"
-    return [
-        (tr("语言", "Language"), lang_val, tr("A / ← → 切换", "A / ← →")),
-        (tr("扫描目录", "Scan Library"), tr("卡1 + 卡2 · rpgss", "Card 1 + 2 · rpgss"), tr("A 重扫", "A: Rescan")),
-        (tr("画面缩放", "Scale Mode"), tr("最近邻（锐利）", "Nearest (Sharp)") if cfg["scale_mode"] == "nearest" else tr("线性（平滑）", "Linear (Smooth)"), tr("A 切换", "A: Toggle")),
-        (tr("字体大小", "Font Scale"), font_scale_label(cfg.get("font_scale", 1.25)), tr("A / ← → 切换", "A / ← →")),
-        (tr("下屏亮度", "Bottom Bright."), "%d%%" % cfg["brightness"], tr("← → 或 A", "← → or A")),
-        (tr("上屏帧率上限", "Top FPS Limit"), "%d FPS" % cfg["fps_limit"], tr("A 切换", "A: Toggle")),
-        (tr("存档自动备份", "Save Backup"), tr("开 · 启动前", "On · Pre-launch") if cfg["save_backup"] else tr("关", "Off"), tr("A 切换", "A: Toggle")),
-        (tr("清理缩略图缓存", "Clear Thumb Cache"), tr("内存中 %d 张封面", "%d covers cached") % thumb_count, tr("A 执行", "A: Run")),
-        (tr("在线安装 RTP", "Online RTP Install"), rtp_settings_value(), tr("A 进入", "A: Open")),
-        (tr("生成诊断包", "Diagnostics Zip"), tr("日志 + 配置 + 体检", "Logs + config + info"), tr("A 执行", "A: Run")),
-    ]
+    rows_by_key = {
+        "language": (tr("语言", "Language"), lang_val, tr("A / ← → 切换", "A / ← →")),
+        "rescan": (tr("扫描目录", "Scan Library"), tr("卡1 + 卡2 · rpgss", "Card 1 + 2 · rpgss"), tr("A 重扫", "A: Rescan")),
+        "scale_mode": (tr("画面缩放", "Scale Mode"), tr("最近邻（锐利）", "Nearest (Sharp)") if cfg["scale_mode"] == "nearest" else tr("线性（平滑）", "Linear (Smooth)"), tr("A 切换", "A: Toggle")),
+        "font_scale": (tr("游戏字号", "Game Font Scale"), font_scale_label(cfg.get("font_scale", 1.25)), tr("A / ← → 切换", "A / ← →")),
+        "ui_font": (tr("启动器字体", "Launcher Font"), launcher_font_value(cfg.get("launcher_font", "")), tr("A / ← → 切换", "A / ← →")),
+        "ui_font_scan": (tr("扫描新字体", "Scan Fonts"), tr("fonts 目录放 ttf/otf", "Drop ttf/otf in fonts"), tr("A 执行", "A: Run")),
+        "brightness": (tr("下屏亮度", "Bottom Bright."), "%d%%" % cfg["brightness"], tr("← → 或 A", "← → or A")),
+        "fps_limit": (tr("上屏帧率上限", "Top FPS Limit"), "%d FPS" % cfg["fps_limit"], tr("A 切换", "A: Toggle")),
+        "save_backup": (tr("存档自动备份", "Save Backup"), tr("开 · 启动前", "On · Pre-launch") if cfg["save_backup"] else tr("关", "Off"), tr("A 切换", "A: Toggle")),
+        "clear_thumb": (tr("清理缩略图缓存", "Clear Thumb Cache"), tr("内存中 %d 张封面", "%d covers cached") % thumb_count, tr("A 执行", "A: Run")),
+        "rtp_install": (tr("在线安装 RTP", "Online RTP Install"), rtp_settings_value(), tr("A 进入", "A: Open")),
+        "diag": (tr("生成诊断包", "Diagnostics Zip"), tr("日志 + 配置 + 体检", "Logs + config + info"), tr("A 执行", "A: Run")),
+    }
+    return [rows_by_key[k] for k in SETTINGS_KEYS]
 
 
 def font_scale_label(val):
@@ -1683,21 +1882,26 @@ def settings_screen(games=None, sel=0, set_sel=0, cfg=None, msg="", thumb_count=
         is_sel = (i == set_sel)
         c.rect(10, y, W - 20, SET_ROW_H, (38, 32, 16) if is_sel else PANEL)
         c.frame(10, y, W - 20, SET_ROW_H, ACC if is_sel else LINE, 1)
-        c.text(20, y + 4, c.ellipsis(k, 222, 12), 12, ACC if is_sel else TXT)
+        c.text(20, y + 3, c.ellipsis(k, 222, 12), 12, ACC if is_sel else TXT)
         # 值列从 x=252 起；最大宽度按右侧 hint 实际宽度（已是放大后的尺寸）动态扣除
         hint_w = c.text_size(hint, 12)[0] if hint else 0
         max_vw = max(40, (W - 20) - 252 - hint_w - 12)
-        c.text(252, y + 4, c.ellipsis(v, max_vw, 12), 12, TXT if is_sel else DIM)
+        c.text(252, y + 3, c.ellipsis(v, max_vw, 12), 12, TXT if is_sel else DIM)
         if hint:
-            c.text_right(W - 20, y + 4, hint, 12, DIM)
+            c.text_right(W - 20, y + 3, hint, 12, DIM)
         y += SET_ROW_STEP
     if msg:
-        c.rect(12, 386, W - 24, 38, (20, 30, 22))
-        c.frame(12, 386, W - 24, 38, GRN, 1)
-        yy = 389
+        c.rect(12, 386, W - 24, 34, (20, 30, 22))
+        c.frame(12, 386, W - 24, 34, GRN, 1)
+        yy = 388
         for ln in c.wrap(msg, W - 44, 12)[:2]:
             c.text(22, yy, ln, 12, GRN)
             yy += 15
+    elif 0 <= set_sel < len(SETTINGS_KEYS) and SETTINGS_KEYS[set_sel] == "ui_font":
+        pv = tr("预览：", "Preview: ") + "永冻之壳 The Shell · 化鬼 0123"
+        c.rect(12, 386, W - 24, 34, (22, 26, 32))
+        c.frame(12, 386, W - 24, 34, LINE, 1)
+        c.text(22, 393, c.ellipsis(pv, W - 44, 12), 12, TXT)
     key_bar(c, [("A", tr("确认", "Confirm")), ("B", tr("返回", "Back")), ("START", tr("保存退出", "Save & Exit"))])
     return c
 
@@ -2175,29 +2379,45 @@ def _run_ui_loop(games, bridge):
 
     def adjust_setting(row, step):
         nonlocal set_msg
+        key = SETTINGS_KEYS[row] if 0 <= row < len(SETTINGS_KEYS) else ""
         msg = ""
-        if row == 0:
+        if key == "language":
             cfg["language"] = "en" if cfg["language"] == "zh" else "zh"
             set_cur_lang(cfg["language"])
             msg = tr("界面语言已切换为中文", "Interface language set to English")
-        elif row == 2:
+        elif key == "scale_mode":
             cfg["scale_mode"] = "smooth" if cfg["scale_mode"] == "nearest" else "nearest"
             msg = tr("画面缩放：%s（下次启动游戏生效）", "Scale mode: %s (applies on next game launch)") % (
                 tr("最近邻（锐利）", "Nearest (Sharp)") if cfg["scale_mode"] == "nearest" else tr("线性（平滑）", "Linear (Smooth)"))
-        elif row == 3:
+        elif key == "font_scale":
             cur = float(cfg.get("font_scale", 1.25))
             idx = min(range(len(FONT_SCALE_CHOICES)), key=lambda i: abs(FONT_SCALE_CHOICES[i] - cur))
             cfg["font_scale"] = FONT_SCALE_CHOICES[(idx + (1 if step >= 0 else -1)) % len(FONT_SCALE_CHOICES)]
-            msg = tr("游戏字体大小：%s（下次启动游戏生效；不支持该配置的引擎将忽略）",
-                     "Game font scale: %s (applies on next game launch; ignored if unsupported)") % font_scale_label(cfg["font_scale"])
-        elif row == 4:
+            msg = tr("游戏字体大小：%s（下次启动游戏生效；不影响启动器字体）",
+                     "Game font scale: %s (next game launch; launcher font unchanged)") % font_scale_label(cfg["font_scale"])
+        elif key == "ui_font":
+            fonts = list_launcher_fonts()
+            if not fonts:
+                msg = tr("未找到可用字体", "No fonts found")
+            else:
+                cur_file = cfg.get("launcher_font", "") or os.path.basename(_UI_FONT_PATH or "")
+                idx = next((i for i, f in enumerate(fonts) if f["file"] == cur_file), -1)
+                nf = fonts[(idx + (1 if step >= 0 else -1)) % len(fonts)]
+                if set_ui_font_path(nf["path"]):
+                    cfg["launcher_font"] = nf["file"]
+                    msg = tr("启动器字体：%s（%s，仅启动器生效）", "Launcher font: %s (%s, UI only)") % (nf["label"], nf["src"])
+                    if not nf["cjk"]:
+                        msg = tr("已切换为 %s，但该字体不含中文（中文可能显示方框）", "Switched to %s, but it has no CJK glyphs (Chinese may box)") % nf["label"]
+                else:
+                    msg = tr("该字体文件无法加载，已保留原字体", "Cannot load this font file; kept previous font")
+        elif key == "brightness":
             pct = (int(cfg["brightness"]) - 20 + step * 10) % 90 + 20
             cfg["brightness"] = pct
             msg = tr("下屏亮度已设为 %d%%（仅启动器下屏，退出自动恢复）", "Bottom brightness set to %d%% (launcher only, restored on exit)") % pct
-        elif row == 5:
+        elif key == "fps_limit":
             cfg["fps_limit"] = 30 if cfg["fps_limit"] == 60 else 60
             msg = tr("上屏帧率上限：%d FPS", "Top screen FPS limit: %d FPS") % cfg["fps_limit"]
-        elif row == 6:
+        elif key == "save_backup":
             cfg["save_backup"] = not cfg["save_backup"]
             msg = tr("存档自动备份已%s（启动游戏前保留最近 5 份）", "Save auto-backup turned %s (keeps last 5 before launch)") % (
                 tr("开启", "ON") if cfg["save_backup"] else tr("关闭", "OFF"))
@@ -2208,21 +2428,34 @@ def _run_ui_loop(games, bridge):
 
     def run_setting(row):
         nonlocal set_msg
+        key = SETTINGS_KEYS[row] if 0 <= row < len(SETTINGS_KEYS) else ""
         if row in SET_ADJUSTABLE_ROWS:
             set_msg = adjust_setting(row, 1)
             return
-        if row == 1:
+        if key == "rescan":
             new_games = scan()
             games[:] = new_games
             set_msg = tr("已重新扫描游戏目录：共找到 %d 个游戏。", "Library rescanned: found %d games.") % len(games)
             return
-        if row == 7:
+        if key == "ui_font_scan":
+            ensure_user_font_dirs()
+            fonts = list_launcher_fonts(force=True)
+            cur_saved = cfg.get("launcher_font", "")
+            if cur_saved and not any(f["file"] == cur_saved for f in fonts):
+                # 已保存的自定义字体文件被删掉：自动回退默认并更新设置
+                cfg["launcher_font"] = apply_launcher_font("")
+            custom_n = sum(1 for f in fonts if f["kind"] == "custom")
+            save_settings(cfg)
+            set_msg = tr("共 %d 个字体（自定义 %d）。字体放卡1/卡2 roms/rpgss/fonts 后按 A 重扫",
+                         "%d fonts (%d custom). Put fonts in roms/rpgss/fonts and press A") % (len(fonts), custom_n)
+            return
+        if key == "clear_thumb":
             cnt = len(_SURF_CACHE)
             _SURF_CACHE.clear()
             set_msg = tr("已清理缩略图缓存（释放 %d 张内存封面缓存；游戏封面原图保留）。",
                          "Thumbnail cache cleared (%d memory-cached covers freed; original cover files kept).") % cnt
             return
-        if row == 9:
+        if key == "diag":
             try:
                 dst = make_diag_bundle(games, cfg)
                 tag = "卡2/" if dst.startswith("/run/sd2/") else "卡1内部存储 /data/"
@@ -2308,7 +2541,7 @@ def _run_ui_loop(games, bridge):
                 dirty = True
                 return
             if act == "a":
-                if set_sel == 8:  # 在线安装 RTP 子页
+                if 0 <= set_sel < len(SETTINGS_KEYS) and SETTINGS_KEYS[set_sel] == "rtp_install":  # 在线安装 RTP 子页
                     screen = "rtp"
                     rtp_sel = 0
                     set_msg = ""
@@ -2320,6 +2553,11 @@ def _run_ui_loop(games, bridge):
         if act == "a":
             play_selected()
         elif act == "y":
+            try:
+                ensure_user_font_dirs()
+                list_launcher_fonts(force=True)
+            except Exception:
+                pass
             screen = "settings"
             set_sel = 0
             set_msg = ""
