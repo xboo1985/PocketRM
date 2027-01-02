@@ -78,9 +78,18 @@ else
     exit 1
 fi
 
+# --- 运行时私有库强校验：禁止空 lib/ 静默出包（v0.3.4 漏 11 个 .so 导致游戏起不来/黑屏重试）---
+LIB_COUNT=$(find "$APP_STAGE/runtime/lib" -maxdepth 1 -type f -name '*.so*' | wc -l)
+if [ "${LIB_COUNT:-0}" -lt 1 ]; then
+    echo "错误：$APP_STAGE/runtime/lib 下没有任何私有 .so 库，拒绝生成缺库安装包。" >&2
+    echo "请检查 POCKETRM_RUNTIME_DIR/lib 或运行时 ZIP 是否包含完整 11 个私有 .so（见 BUILD.md）。" >&2
+    exit 1
+fi
+
 # --- 版本号与可执行位 ---
 printf '%s\n' "$VER" > "$APP_STAGE/VERSION"
-chmod +x "$APP_STAGE/"*.sh "$APP_STAGE/bin/"*.py "$APP_STAGE/bin/pkm-bridge-wrap" "$STAGE/tiles/PocketRM.sh" 2>/dev/null || true
+chmod +x "$APP_STAGE/"*.sh "$APP_STAGE/bin/"*.py "$APP_STAGE/bin/pkm-bridge-wrap" "$APP_STAGE/runtime/mkxp-z" "$STAGE/tiles/PocketRM.sh" 2>/dev/null || true
+chmod +x "$APP_STAGE/runtime/lib/"* 2>/dev/null || true
 
 # 清理缓存与临时文件
 python3 -I -c "import os,shutil,sys; app=sys.argv[1]; [shutil.rmtree(os.path.join(app,d),ignore_errors=True) for d in ('__pycache__',os.path.join('bin','__pycache__'))]" "$APP_STAGE"
@@ -95,7 +104,12 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for f in files:
             p = os.path.join(root, f)
             z.write(p, os.path.relpath(p, stage))
-print('built', out)
+with zipfile.ZipFile(out) as z:
+    names = z.namelist()
+    libs = [n for n in names if n.startswith('apps/pocketrm/runtime/lib/') and '.so' in n]
+    if 'apps/pocketrm/runtime/mkxp-z' not in names or not libs:
+        raise SystemExit('post-build check failed: runtime/lib libraries missing from zip')
+print('built', out, 'with', len(libs), 'private runtime libs')
 " "$STAGE" "$OUT"
 
 # --- 校验和 ---

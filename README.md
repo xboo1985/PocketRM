@@ -15,10 +15,10 @@
 
 > **Unofficial.** PocketRM is an unofficial app for BananaOS. It is not made, endorsed or supported by the BananaOS developers, and is not affiliated with them. Support and bug reports go to this project's own [issue tracker](https://github.com/xboo1985/PocketRM/issues), not to the BananaOS project.
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.4"><strong>v0.3.4 · Stable</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.5"><strong>v0.3.5 · Stable</strong></a> · BananaOS 0.8.x</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.4/PocketRM-v0.3.4-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 17.4 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="#rtp-packs-optional">RTP packs</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.5/PocketRM-v0.3.5-BananaOS-aarch64.zip"><strong>Download ZIP · AArch64 · 18.4 MiB</strong></a> · <a href="#install-on-bananaos">Install</a> · <a href="#rtp-packs-optional">RTP packs</a> · <a href="THIRD_PARTY_NOTICES.md">Credits and sources</a>
 </p>
 
 ## What this is
@@ -45,6 +45,13 @@ PocketRM runs **RPG Maker XP / VX / VX Ace** games on the Anbernic RG DS Plus. T
 - **Game compatibility and crash fixes (v0.3.1)** — extended `000-win32-stub.rb` Win32API stubs and fixed relative-path merging for per-game `mkxp.json`, fixing startup crashes in titles like Fanastasis (user32 stub) and King Exit (pure-Ruby INI read/write so default volume is not zeroed out); `002-viewport-dispose.rb` disposes leaked viewports on scene changes; launcher-to-game DRM / KMSDRM handover and return loop fixed; font registration handles singular `Font/` directories and maps common Chinese font names to a bundled fallback.
 - **Native shelf icon + idempotent install/uninstall** — `install.sh` merges `[rpgss]` into `systems.conf` byte-preservingly, maps `icons.rpgss` in the active theme json (`shelf-icon.py`) and creates RTP folders on both cards. `uninstall.sh` reverses the registration and removes the app while keeping games, saves and covers.
 - **No compiler needed at install time** — helpers are pure Python 3 + ctypes (no pip packages).
+
+## Recent changes in v0.3.5 (2027-01-02)
+
+- **Restored the 11 private runtime libraries**: official v0.3.4 ZIP shipped an empty `runtime/lib/` (missing `libphysfs`, `libfreetype`, `libpng16`, etc.), which prevented `mkxp-z` from launching games on systems without matching system copies. The broken v0.3.3 / v0.3.4 binary releases were withdrawn; please use v0.3.5.
+- **Black screen with backlight root cause & fix**: 0.3.4's launcher and DRM bridge themselves work on BananaOS 0.8.3. Black screens came from orphaned `easyrpg-app-bridge` processes left behind by running-instance overwrites or uninstalls: old `uninstall.sh` / `store-remove.sh` deleted app files without stopping processes, and an orphaned bridge keeps holding DRM master on both DSI panels while pushing black frames. v0.3.5 stops leftover processes on uninstall/store removal, cleans orphaned (`PPid=1`) bridges before launcher start, and escalates TERM→KILL with verified exit and DRM-release settling on exit and on `_bail` exceptions.
+- **Safer upgrades**: close PocketRM completely and uninstall the previous version before installing v0.3.5 (games, covers and saves under `roms/rpgss` are kept). Avoid overwriting/uninstalling while PocketRM is running or force power-offs (which also cause exFAT dirty mounts).
+- **Persistent lightweight error logs & packaging guard**: fatal Python/C-level crashes are logged to `/data/banana/logs/pocketrm-picker.err` and bridge logs to `pocketrm-app-bridge.log` (no watchdogs or periodic stack dumps). `packaging/build-package.sh` now refuses to build a ZIP with an empty `runtime/lib/` and verifies libs are inside the produced ZIP. Verified on RG DS Plus (BananaOS 0.8.3) and with a 17/17 QEMU aarch64 test suite.
 
 ## Recent changes in v0.3.4 (2026-12-31 / 2027-01-01)
 
@@ -100,7 +107,7 @@ All screenshots below are **real renders captured from the launcher running insi
 
 On **RG DS / RG DS Plus** (BananaOS 0.8.1):
 
-1. Download the [v0.3.4 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.4/PocketRM-v0.3.4-BananaOS-aarch64.zip) (17.4 MiB).
+1. Download the [v0.3.5 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.5/PocketRM-v0.3.5-BananaOS-aarch64.zip) (18.4 MiB). **Upgrading from an older version:** close PocketRM and its games first, then uninstall the old version (your games, covers and saves in `roms/rpgss` are kept) before installing v0.3.5 — do not overwrite or uninstall while PocketRM is still running.
 2. Extract it into the **`/data/store` folder** of the first card. The ZIP root holds `apps/` and `tiles/` directly — no `store/` wrapper and no `roms/ports/` entries.
 3. After extracting by hand, running `sh /data/store/install.sh` once is recommended (sets executable bits and registers the app). Open the **PocketRM** tile to enter the dual-screen launcher (you will be asked to pick Chinese or English on first launch); individual game icons on the native **RPG Maker** shelf still launch games directly.
 4. Put your own RPG Maker XP / VX / VX Ace game **folders** (with `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`) or `.zip` packs into `roms/rpgss/` on either card. The ZIP contains no commercial games.

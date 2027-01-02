@@ -15,10 +15,10 @@
 
 > **非官方声明。** PocketRM 是一款面向 BananaOS 的非官方应用，并非由 BananaOS 开发者制作、认可或支持，也不与其存在任何关联。支持与问题反馈请提交到本项目自己的 [issue 追踪器](https://github.com/xboo1985/PocketRM/issues)，而非 BananaOS 项目。
 
-<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.4"><strong>v0.3.4 · 正式版</strong></a> · BananaOS 0.8.1</p>
+<p align="center"><a href="https://github.com/xboo1985/PocketRM/releases/tag/v0.3.5"><strong>v0.3.5 · 正式版</strong></a> · BananaOS 0.8.x</p>
 
 <p align="center">
-  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.4/PocketRM-v0.3.4-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 17.4 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="#rtp-资源包可选">RTP 资源包</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
+  <a href="https://github.com/xboo1985/PocketRM/releases/download/v0.3.5/PocketRM-v0.3.5-BananaOS-aarch64.zip"><strong>下载 ZIP · AArch64 · 18.4 MiB</strong></a> · <a href="#在-bananaos-上安装">安装</a> · <a href="#rtp-资源包可选">RTP 资源包</a> · <a href="THIRD_PARTY_NOTICES.md">来源与致谢</a>
 </p>
 
 ## 这是什么
@@ -51,6 +51,13 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 - **游戏兼容与闪退修复（v0.3.1）** —— 扩充 `000-win32-stub.rb` 的 Win32API 空桩并修复 `mkxp.json` 合并时相对路径错位，修复 Fanastasis（user32 假全屏桩）等游戏的启动失败/闪退；用纯 Ruby 实现 INI 读写让 King Exit 音量读取拿到正确默认值（修复 King Exit 无声与启动报错）；`002-viewport-dispose.rb` 自动清理场景切换未释放的 Viewport，缓解 King Exit 等游戏长时间运行/切场景闪退；启动器内启动游戏与返回主界面的 DRM / KMSDRM 交接循环已修复；字体注册自动兼容 `Font/` 单数目录并映射常见中文字体到融合像素字体。
 - **系统货架图标 + 幂等安装/卸载** —— `install.sh` 逐字节保留地把 `[rpgss]` 合并进 `systems.conf`，用 `shelf-icon.py` 把 `icons.rpgss` 写入当前主题 json，并在两卡创建 RTP 目录。`uninstall.sh` 反向还原注册并移除应用，游戏、存档与封面全部保留。
 - **安装无需编译器** —— 辅助脚本全部是纯 Python 3 + ctypes，无 pip 依赖。
+
+## v0.3.5 最近修改（2027-01-02）
+
+- **补回缺失的 11 个私有运行时库**：官方 v0.3.4 ZIP 的 `runtime/lib/` 为空（漏了 `libphysfs`、`libfreetype`、`libpng16` 等 11 个 `.so`），在系统无同名库的机器上会导致游戏无法启动。问题安装包 v0.3.3 / v0.3.4 已撤回，请直接使用 v0.3.5。
+- **黑屏有背光的根因与修复**：0.3.4 启动器和 DRM 桥代码本身在 BananaOS 0.8.3 真机上可正常运行；黑屏主因是孤儿桥残留——旧 `uninstall.sh` / `store-remove.sh` 只删文件不杀进程，若 PocketRM 后台残留或在运行中卸载/覆盖，孤儿 `easyrpg-app-bridge` 会继续独占双屏 DRM master 推全黑帧，菜单无法回屏。v0.3.5 在卸载/商店移除时先停残留进程；启动前清理无主孤儿桥（`PPid=1`）；退出与异常 `_bail` 时执行 TERM→KILL 确认退出、清理子进程并留足 DRM 释放缓冲后再交还菜单。
+- **更稳妥的升级方式**：先完全退出 PocketRM 并卸载旧版，再安装 v0.3.5（`roms/rpgss` 下的游戏、封面和存档均保留）；不要在程序运行时覆盖/卸载，也尽量避免长按电源硬关机（硬关机还会造成 exFAT 脏挂载）。
+- **轻量持久化错误日志与打包防呆**：仅在发生未捕获异常/段错误时写 `/data/banana/logs/pocketrm-picker.err`，桥日志写 `pocketrm-app-bridge.log`（无看门狗、无自动关程序、无周期堆栈采样）。`build-package.sh` 新增 `runtime/lib` 非空强制检查与出包复核。已在 RG DS Plus（BananaOS 0.8.3）真机全流程验证，并通过 QEMU aarch64 17/17 测试。
 
 ## v0.3.4 最近修改（2026-12-31 / 2027-01-01）
 
@@ -105,7 +112,7 @@ PocketRM 把 **RPG Maker XP / VX / VX Ace** 游戏放到掌机卡里，由 Banan
 
 在 **RG DS / RG DS Plus**（BananaOS 0.8.1）上：
 
-1. 下载 [v0.3.4 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.4/PocketRM-v0.3.4-BananaOS-aarch64.zip)（17.4 MiB）；
+1. 下载 [v0.3.5 ZIP](https://github.com/xboo1985/PocketRM/releases/download/v0.3.5/PocketRM-v0.3.5-BananaOS-aarch64.zip)（18.4 MiB）。**从旧版升级：** 请先完全退出 PocketRM（含游戏），在文件管理器或商店里**卸载旧版后再安装 v0.3.5**（`roms/rpgss` 里的游戏、封面和存档都会保留），切勿在程序仍运行时覆盖安装或卸载；
 2. 解压到第一张卡的 **`/data/store` 目录**。ZIP 顶层直接是 `apps/` 和 `tiles/`，没有 `store/` 外层，也没有 `roms/ports/`；
 3. 若手动解压，建议再运行一次 `sh /data/store/install.sh`（自动补可执行权限并注册）；打开 **PocketRM** 磁贴，`launch.sh` 也会自动补注册并进入双屏启动器（首次打开先选中文或 English），系统货架「RPG Maker」行里的单个游戏图标仍是选中直启；
 4. 把你自己的 RPG Maker XP / VX / VX Ace 游戏**文件夹**（含 `Game.ini` / `Game.rgss3a` / `Game.rgss2a` / `Game.rgssad`）或 `.zip` 包放到任意一张卡的 `roms/rpgss/`。ZIP 不含任何商业游戏；

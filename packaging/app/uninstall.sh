@@ -20,6 +20,32 @@ say() {
 
 say "卸载 PocketRM（保留 roms/rpgss 游戏、封面与存档）"
 
+# 0) 先停掉仍在后台残留的 PocketRM 进程与桥接，避免删文件后孤儿桥继续推黑帧占住双屏 DRM
+for _d in /proc/[0-9]*; do
+    [ -r "$_d/cmdline" ] || continue
+    _cmd=$(tr '\0' ' ' < "$_d/cmdline" 2>/dev/null) || continue
+    _pid=${_d#/proc/}
+    case "$_cmd" in *pocketrm-picker.py*|*apps/pocketrm/launch.sh*)
+        [ "$_pid" = "$$" ] && continue
+        kill -TERM "$_pid" 2>/dev/null || true
+        ;;
+esac
+done
+sleep 0.5
+_BP=$(cat /run/banana/pocketrm-app-bridge.pid 2>/dev/null || true)
+for _d in /proc/[0-9]*; do
+    [ -r "$_d/cmdline" ] || continue
+    _cmd=$(tr '\0' ' ' < "$_d/cmdline" 2>/dev/null) || continue
+    _pid=${_d#/proc/}
+    case "$_cmd" in *easyrpg-app-bridge*) ;; *) continue ;; esac
+    _pp=$(sed -n 's/^PPid:[[:space:]]*//p' "$_d/status" 2>/dev/null)
+    if [ "$_pid" = "$_BP" ] || [ "$_pp" = "1" ]; then
+        kill -KILL "$_pid" 2>/dev/null || true
+    fi
+done
+rm -f /run/banana/pocketrm-app-bridge.pid /dev/shm/easyrpg-app-top /dev/shm/easyrpg-app-bottom 2>/dev/null || true
+
+
 # 1) 移除 [rpgss] 段
 if [ -f "$SYS" ] && [ -f "$APP/bin/merge-systems.py" ] && command -v "$PY" >/dev/null 2>&1; then
     res=$("$PY" "$APP/bin/merge-systems.py" "$SYS" --remove 2>/dev/null || echo failed)

@@ -414,7 +414,17 @@ BRIDGE_BIN = (os.environ.get("PKRM_BRIDGE_BIN")
               or "/data/store/apps/easyrpg/bin/easyrpg-app-bridge")
 BRIDGE_WRAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pkm-bridge-wrap")
 BRIDGE_PID = "/run/banana/pocketrm-app-bridge.pid"
-BRIDGE_LOG = "/tmp/pocketrm-app-bridge.log"
+def _log_path(name):
+    d = "/data/banana/logs"
+    try:
+        if os.path.isdir(d) and os.access(d, os.W_OK):
+            return os.path.join(d, name)
+    except OSError:
+        pass
+    return os.path.join("/tmp", name)
+
+
+BRIDGE_LOG = _log_path("pocketrm-app-bridge.log")
 SHM_TOP = "/dev/shm/easyrpg-app-top"
 SHM_BOTTOM = "/dev/shm/easyrpg-app-bottom"
 HDR = 64
@@ -2893,20 +2903,23 @@ def main():
 
 
 def _bail(exc):
-    """未捕获异常时：留证据 + 释放屏幕，别让黑帧钉在面板上。"""
+    """未捕获异常时：留证据 + 完整释放桥接与 DRM（避免残留桥推黑帧占死双屏）。"""
     import traceback
-    with open("/tmp/pocketrm-picker.err", "a") as fh:
-        fh.write("\n=== %s ===\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
-        traceback.print_exc(file=fh)
     try:
-        os.kill(int(open(BRIDGE_PID).read().strip()), 15)
-    except (OSError, ValueError):
+        with open(_log_path("pocketrm-picker.err"), "a") as fh:
+            fh.write("\n=== %s ===\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            traceback.print_exc(file=fh)
+    except OSError:
         pass
-    for f in (BRIDGE_PID, SHM_TOP, SHM_BOTTOM):
+    try:
+        b = Bridge()
         try:
-            os.unlink(f)
-        except OSError:
-            pass
+            b.pid = int(open(BRIDGE_PID).read().strip())
+        except (OSError, ValueError):
+            b.pid = 0
+        b.stop()
+    except Exception:
+        pass
     traceback.print_exc()
 
 
@@ -2914,7 +2927,7 @@ def enable_fault_log():
     """开启 faulthandler：C 层段错误（ctypes/字体/SDL）也能把精确行号写进诊断日志。"""
     import faulthandler
     try:
-        fd = os.open("/tmp/pocketrm-picker.err", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        fd = os.open(_log_path("pocketrm-picker.err"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         faulthandler.enable(file=fd)
     except OSError:
         faulthandler.enable()

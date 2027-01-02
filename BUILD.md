@@ -44,6 +44,8 @@ libphysfs.so.1、libogg.so.0、libvorbis.so.0、libvorbisfile.so.3、libfreetype
 libpixman-1.so.0、libuchardet.so.0、libffi.so.8、libpng16.so.16、
 libbrotlidec.so.1、libbrotlicommon.so.1
 
+> 打包防呆：自 v0.3.5 起，`packaging/build-package.sh` 会强制检查 `runtime/lib` 下存在 `.so*` 私有库并在打 zip 后复核；若运行时目录只有 `mkxp-z` 而 `lib/` 为空或缺库会直接报错退出（修复 v0.3.4 漏 11 个 `.so` 静默出包的问题）。
+
 DT_NEEDED 交由掌机系统侧：libc/libm/libgcc_s/libstdc++/libz/ld-linux、
 libSDL2-2.0.so.0、libSDL2_image-2.0.so.0。
 GLIBC 要求最高 2.35（掌机 glibc 2.41，前向兼容）。

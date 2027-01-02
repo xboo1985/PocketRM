@@ -2,6 +2,21 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.5] - 2027-01-02
+
+### 修复：黑屏有背光（孤儿双屏桥占死 DRM）与 v0.3.4 安装包漏运行时库
+
+- **补回 11 个私有运行时库**：v0.3.4 安装包的 `apps/pocketrm/runtime/lib/` 为空（漏打包 `libphysfs.so.1`、`libfreetype.so.6`、`libpng16.so.16`、`libogg.so.0`、`libvorbis*.so*` 等 11 个 `.so`），部分机器上 `mkxp-z` 无法启动游戏，建窗失败重试期间双屏黑屏。本版恢复完整 11 个私有 `.so`（与 `BUILD.md` 所列清单一一对应），`launch-game.sh`、`mkxp-z` 二进制与 `pkm-bridge-wrap` 保持与官方构建一致。
+- **为什么之前 0.3.2 / 干净安装的 0.3.4 能玩，覆盖安装后却黑屏有背光**：0.3.4 的启动器、双屏桥和游戏交接逻辑本身在 BananaOS 0.8.3 真机上可正常工作（真机验证：语言页 → 游戏网格 → 启动游戏 → F+Start 回启动器 → START 回菜单全通）。真正的黑屏来自残留孤儿桥：旧的 `uninstall.sh` / `store-remove.sh` 只删目录不杀进程，若 PocketRM 在后台残留或卸载/覆盖时仍在运行，孤儿 `easyrpg-app-bridge` 会继续独占两块 DSI 屏 DRM master 并推全黑帧，而桥设计是启动先铺黑帧，于是表现就是“黑屏、有背光”，菜单拿不到屏幕无法回屏。pstore 多次记录也证实并非内核 panic（均只有正常软件重启的 41B `reboot: Restarting system`）。
+- **启动前清理孤儿桥（`launch.sh`）**：在无活跃 PocketRM picker 时，自动清理已被 init 收养（`PPid=1`）的残留 `easyrpg-app-bridge` 孤儿桥（TERM → 0.5s → KILL），只清无主孤儿桥，不影响正常运行的进程。
+- **退出兜底强化（`launch.sh`）**：picker 退出后核对 pid 文件指向的进程确为桥进程（防误杀复用 PID），连同其直接子进程先 TERM 循环等待最多 1.5s，未退再 KILL，并留 0.2s 给内核释放 DRM master 后清理 pid 与 `/dev/shm/easyrpg-app-*` 再退出交还菜单。
+- **异常退出清理完整化（`pocketrm-picker.py` `_bail`）**：改为复用 `Bridge.stop()` 的完整停桥流程（TERM→等待→KILL→回收子进程→清 SHM/pid→0.2s 缓冲），不再只发一次 TERM 就删除 pid 文件（此前删掉 pid 文件后 `launch.sh` 兜底也找不到桥）。
+- **卸载/商店移除先停残留进程**：`uninstall.sh` 与 `store-remove.sh` 在删除程序目录前先停止残留的 PocketRM picker、`launch.sh` 以及 pid 文件对应的桥和孤儿桥，清理 pid 与 SHM，避免卸载后孤儿桥推黑帧黑屏。
+- **持久化轻量诊断日志**：桥日志和 Python 未捕获异常/段错误（faulthandler）写入 `/data/banana/logs/pocketrm-app-bridge.log` 与 `/data/banana/logs/pocketrm-picker.err`（不可写时回退 `/tmp/`）。无看门狗、无定时自动关闭、无周期性堆栈采样线程。
+- **打包脚本防呆（`packaging/build-package.sh`）**：强制检查 `runtime/lib/` 至少含一个 `.so*`，为空直接非零退出；补齐 `mkxp-z` 和 `.so` 的 POSIX 可执行权限位；打包后用 Python `zipfile` 复核 zip 内 `runtime/lib` 非空，杜绝再次出现漏库安装包。
+- **安装说明**：升级旧版建议先在完全退出 PocketRM 的状态下卸载旧版再安装新版（游戏、封面、存档均在 `roms/rpgss` 保留），避免在程序运行时覆盖或卸载。
+- **验证**：BananaOS 0.8.3 / RG DS Plus 真机全流程验证通过；QEMU aarch64 测试套件 17/17 通过（正常启停与清场、孤儿桥预清理、无视 TERM 的顽固桥强杀兜底、`_bail` 异常释放桥与 DRM、带残留进程卸载清理），AST 校验确认 `Bridge` 类与界面/游戏启动核心函数与官方 0.3.4 完全一致。
+
 ## [0.3.4] - 2026-12-31 / 2027-01-01
 
 ### 新增：启动器界面字体切换与自定义字体目录（2027-01-01）
